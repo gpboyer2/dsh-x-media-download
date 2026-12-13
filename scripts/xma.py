@@ -1227,7 +1227,7 @@ def build_parser():
 
     plan = sub.add_parser("plan", help="enumerate the account and report what is missing")
     plan.add_argument("handle", help="handle, @handle, or https://x.com/<handle>/all")
-    plan.add_argument("--state", default="~/.dsh/plugin-state/x-media-archive",
+    plan.add_argument("--state", default="~/.dsh/plugin-state/x-media-download",
                       help="state directory (never /tmp)")
     plan.add_argument("--dest", default="~/Downloads", help="download target directory")
     plan.add_argument("--scan", action="append", default=[],
@@ -1239,7 +1239,7 @@ def build_parser():
     plan.set_defaults(func=cmd_plan)
 
     dl = sub.add_parser("download", help="download everything still missing")
-    dl.add_argument("--state", default="~/.dsh/plugin-state/x-media-archive")
+    dl.add_argument("--state", default="~/.dsh/plugin-state/x-media-download")
     dl.add_argument("--dest", required=True)
     dl.add_argument("--skip-ids", default=None,
                     help="file with tweet ids already downloaded elsewhere (one per line)")
@@ -1252,7 +1252,8 @@ def build_parser():
 
     rec = sub.add_parser("records", help="rebuild xmd_records_v1 from the files on disk")
     rec.add_argument("--dest", required=True)
-    rec.add_argument("--out", default="~/.dsh/plugin-state/x-media-archive/records.json")
+    rec.add_argument("--out", default="~/.dsh/plugin-state/x-media-download/records.json")
+    rec.add_argument("--state", default="~/.dsh/plugin-state/x-media-download")
     rec.set_defaults(func=cmd_records)
 
     dd = sub.add_parser("dedupe", help="fold byte-identical files into the earliest copy")
