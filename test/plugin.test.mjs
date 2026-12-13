@@ -341,6 +341,8 @@ test('task runner walks plan → download → records and records the log', asyn
   assert.equal(typeof snap.result.files, 'number')
   assert.equal(snap.result.injected, 0)
   assert.equal(snap.injectPending, true, 'no injected count means the records still need to reach the page')
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'someone', 'result.json'), 'utf8'))
+  assert.equal(saved.injectPending, true, 'the last run result is persisted for the next page load')
   runner.dispose()
   assert.deepEqual(runner.form(), { url: 'https://x.com/someone/all', dest: path.join(dir, 'out'), dedupe: true })
   const again = runner.start('someone', path.join(dir, 'out2'))

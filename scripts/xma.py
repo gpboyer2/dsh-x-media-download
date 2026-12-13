@@ -615,6 +615,7 @@ var d=JSON.parse(u);var k='xmd_records_v1';var cur={};
 try{cur=JSON.parse(localStorage.getItem(k)||'{}')}catch(e){cur={}}
 var n=0;for(var id in d){cur[id]=d[id];n++}
 localStorage.setItem(k,JSON.stringify(cur));
+try{window.postMessage({source:'dsh-x-media-download',type:'merge-records',records:d},location.origin)}catch(e){}
 document.title='XMD '+n+' new / '+Object.keys(cur).length+' total';
 return n})()"""
 
