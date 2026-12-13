@@ -53,6 +53,10 @@
     '.xmd-v{flex:1;min-width:0;word-break:break-all;}',
     '.xmd-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:1px 6px;}',
     '.xmd-pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:8px;background:var(--dsw-alias-bg-base);margin:0;color:var(--dsw-alias-label-secondary);}',
+    '.xmd-banner{border:1px solid #9bd4b2;border-radius:12px;background:rgba(23,128,61,.07);padding:12px 14px;display:flex;flex-direction:column;gap:5px;}',
+    '.xmd-banner-warn{border-color:#e4b97c;background:rgba(229,137,22,.08);}',
+    '.xmd-banner-title{font-size:13.5px;font-weight:600;}',
+    '.xmd-banner-sub{font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary);}',
     '.xmd-check{display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer;}',
     '.xmd-check input{width:14px;height:14px;margin:0;accent-color:#2f7cf6;cursor:pointer;}',
     '.xmd-foot{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:11px;color:var(--dsw-alias-label-secondary);}',
@@ -136,15 +140,16 @@
 
       var phase = (data && data.task && data.task.phase) || 'idle';
       var running = phase === 'plan' || phase === 'download' || phase === 'records';
+      var injectPending = Boolean(data && data.task && data.task.injectPending);
 
       useEffect(function () {
         if (timer.current) { clearInterval(timer.current); timer.current = null; }
-        if (!running) return undefined;
+        if (!running && !injectPending) return undefined;
         timer.current = setInterval(function () {
           api('/status').then(applyData).catch(function () {});
         }, 2000);
         return function () { if (timer.current) clearInterval(timer.current); };
-      }, [running]);
+      }, [running, injectPending]);
 
       function start() {
         setError('');
@@ -166,23 +171,6 @@
           .finally(function () { setBusy(''); });
       }
 
-      function injectRecords() {
-        setBusy('inject');
-        setError('');
-        setNote('');
-        var handle = (task && task.handle) || (summary && summary.handle) || '';
-        api('/inject', { method: 'POST', body: { handle: handle } })
-          .then(function (r) {
-            if (r && r.detail && r.detail.indexOf('no-tab') > -1) {
-              setNote('没找到已打开的 X 标签页：先打开 https://x.com/' + handle + '/all ，再点一次');
-              return;
-            }
-            setNote('记录已写入页面，刷新 X 标签页后按钮会变成 ✓');
-          })
-          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
-          .finally(function () { setBusy(''); });
-      }
-
       function reveal() {
         setBusy('reveal');
         api('/reveal', { method: 'POST', body: {} })
@@ -194,6 +182,8 @@
       var meta = PHASES[phase] || PHASES.idle;
       var task = (data && data.task) || {};
       var summary = (data && data.summary) || {};
+      var result = task.result || null;
+      var progress = task.progress || null;
 
       return h('div', { className: 'xmd-page' },
         h('div', { className: 'xmd-head' },
@@ -244,14 +234,30 @@
               type: 'button', className: 'xmd-btn xmd-btn-danger',
               disabled: !running || busy === 'stop', onClick: stop,
             }, '停止'),
-            h('button', {
-              type: 'button', className: 'xmd-btn xmd-btn-ghost',
-              disabled: running || busy === 'inject', onClick: injectRecords,
-            }, busy === 'inject' ? '写入中…' : '写入页面记录')
           ),
           error ? h('div', { className: 'xmd-error' }, error) : null,
           note ? h('div', { className: 'xmd-status' }, note) : null
         ),
+
+        result ? h('div', { className: 'xmd-banner' + (result.failed ? ' xmd-banner-warn' : ' xmd-banner-ok') },
+          h('div', { className: 'xmd-banner-title' },
+            result.failed ? '⚠️ 下完了，但有 ' + result.failed + ' 个失败' : '✅ 全部下完了'),
+          h('div', { className: 'xmd-banner-sub' },
+            '本次新增 ' + (result.files || 0) + ' 个文件 · ' + ((result.bytes || 0) / 1e6).toFixed(1) + 'MB' +
+            ' · 跳过 ' + (result.skipped || 0) + ' 个已在盘' +
+            ' · 去重折叠 ' + (result.deduped || 0) + ' 个' +
+            ' · 失败 ' + (result.failed || 0) + ' 个'),
+          h('div', { className: 'xmd-banner-sub' },
+            result.injected > 0
+              ? '已在 X 页面标记 ' + result.injected + ' 条为已下载（刷新页面即见 ✓）'
+              : (result.injectPending
+                ? '还没打开该账号的 X 页面：打开后会自动补标记，不用再点任何按钮'
+                : 'X 页面暂无需要补写的记录'))
+        ) : null,
+
+        running && progress ? h('div', { className: 'xmd-status' },
+          '已下载 ' + (progress.files || 0) + ' 个 · ' + ((progress.bytes || 0) / 1e6).toFixed(1) + 'MB' +
+          ' · 跳过 ' + (progress.skipped || 0) + ' 个已在盘') : null,
 
         h('div', { className: 'xmd-card' },
           h('div', { className: 'xmd-rows' },

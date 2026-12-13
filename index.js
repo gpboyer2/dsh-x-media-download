@@ -53,6 +53,7 @@ export function apply(ctx, config = {}) {
       const connection = scope.connection
       if (!connection || typeof connection.fetch?.register !== 'function') return
       const task = createTaskRunner({ settings, resolvePython })
+      scope.effect(() => () => task.dispose(), 'x-media-download: task')
       registerRoutes(connection, {
         settings,
         task,
