@@ -639,6 +639,9 @@ def cmd_inject(args) -> int:
         b64 = base64.b64encode(json.dumps(batch, ensure_ascii=False).encode()).decode()
         js = INJECT_JS.replace("{b64}", b64).replace('"', '\\"')
         target = _osascript(FIND_TAB.replace("{needle}", args.url_contains))
+        if not target:
+            # localStorage 是同源共享的：没开这个账号的页面，也可以写进任意一个 X 标签页
+            target = _osascript(FIND_TAB.replace("{needle}", "x.com"))
         if not target and getattr(args, "allow_missing", False):
             print(json.dumps({"injected": 0, "reason": "no-tab", "needle": args.url_contains},
                              ensure_ascii=False))
