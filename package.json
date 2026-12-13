@@ -1,6 +1,6 @@
 {
   "name": "dsh-x-media-download",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "把 X（推特）账号的全部媒体下载到本地：/all 游标枚举、原推命名、油猴记录回写、ffprobe 验收；设置页填两个必填参数即可开跑。",
   "license": "MIT",
   "meta": {
