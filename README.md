@@ -38,7 +38,7 @@ dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-download
 
 | 依赖 | 用途 | 缺失时 |
 |---|---|---|
-| `python3` + `yt-dlp` | 解密 Chrome 里的 X 登录态（`auth_token` / `ct0`） | 工具会报错并提示装 `yt-dlp`，或改用 `--cookies-file` |
+| `python3`（3.9+）+ `yt-dlp` | 解密 Chrome 里的 X 登录态（`auth_token` / `ct0`） | 工具会报错并提示装 `yt-dlp`，或改用 `--cookies-file` |
 | `ffprobe` / `sips` | 只在校验时用 | `x_media_verify` 不可用，其余照常 |
 | macOS + Google Chrome | 只有 `x_media_inject`（回写记录）需要 | 其余动作在 Linux 上也能跑 |
 

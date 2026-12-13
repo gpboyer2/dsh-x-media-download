@@ -376,3 +376,22 @@ test('python folds byte-identical files and keeps a record alias', { skip: !pyth
   assert.ok(left.includes(map[Object.keys(map)[0]].name))
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('CLI also runs on the system python 3.9 (PEP 604 needs __future__ annotations)', () => {
+  const legacy = '/usr/bin/python3'
+  if (!fs.existsSync(legacy)) return
+  const version = execFileSync(legacy, ['--version'], { encoding: 'utf8' }).trim()
+  assert.match(version, /^Python 3\./, `unexpected version ${version}`)
+  const out = execFileSync(legacy, [CLI, '--help'], { encoding: 'utf8' })
+  for (const verb of ['plan', 'download', 'records', 'verify', 'inject', 'dedupe']) {
+    assert.ok(out.includes(verb), `--help on ${version} should list ${verb}`)
+  }
+  // import 每个公共模块，确保没有 3.10+ 的语法/注解
+  const importScript = [
+    'import sys, os',
+    `sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'scripts'))})`,
+    'import xmalib.const, xmalib.errors, xmalib.model, xmalib.store, xmalib.net, xmalib.media',
+    'print("ok")',
+  ].join('\n')
+  assert.equal(execFileSync(legacy, ['-c', importScript], { encoding: 'utf8' }).trim(), 'ok')
+})

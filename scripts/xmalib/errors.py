@@ -1,6 +1,9 @@
 """错误类型：可读的业务错误与 429 退避。
 @module xmalib.errors"""
 
+from __future__ import annotations
+
+
 
 class XmaError(RuntimeError):
     pass

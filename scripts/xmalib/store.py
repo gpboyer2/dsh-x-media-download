@@ -1,6 +1,9 @@
 """状态与磁盘：原子 JSON、游标/已枚举推文、去重映射、日志。
 @module xmalib.store"""
 
+from __future__ import annotations
+
+
 import json
 import os
 import time

@@ -1,6 +1,9 @@
 """数据模型：推文 → 记录、媒体挑选、时间线解析。纯函数，不碰网络与磁盘。
 @module xmalib.model"""
 
+from __future__ import annotations
+
+
 import re
 
 from .const import STATUS_RE

@@ -1,6 +1,9 @@
 """常量：UA、Bearer、GraphQL query id 表、features、命名与链接正则。
 @module xmalib.const"""
 
+from __future__ import annotations
+
+
 import re
 
 

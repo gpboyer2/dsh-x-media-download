@@ -1,6 +1,9 @@
 """文件 I/O：下载、内容哈希、按字节去重。
 @module xmalib.media"""
 
+from __future__ import annotations
+
+
 import hashlib
 import os
 import urllib.request

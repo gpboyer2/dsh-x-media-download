@@ -1,6 +1,9 @@
 """网络与鉴权：复用浏览器登录态，按 Bottom cursor 打 GraphQL。
 @module xmalib.net"""
 
+from __future__ import annotations
+
+
 import json
 import os
 import subprocess
