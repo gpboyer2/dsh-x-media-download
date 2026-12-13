@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+from .errors import XmaError
 
+import json
 import re
+import urllib.parse
 
 from .const import STATUS_RE
 
@@ -138,3 +141,103 @@ def tweet_record(result: dict):
             "text": (legacy.get("full_text") or "")[:200],
         }
     return record if tweet_id else None
+
+
+CARD_IMAGE_KEYS = (
+    "photo_image_full_size_original",   # summary / summary_large_image
+    "player_image_original",            # player / promo_video_convo (video cards)
+    "thumbnail_image_original",
+    "summary_photo_image_original",
+)
+
+
+def _card_binding(card: dict, key: str):
+    for b in card.get("binding_values") or []:
+        if b.get("key") == key:
+            return b.get("value") or {}
+    return None
+
+
+def card_media_of(tweet: dict):
+    """The link-card preview image of a tweet, if it has one."""
+    card = (tweet.get("card") or {}).get("legacy") or {}
+    if not card:
+        return None
+    for key in CARD_IMAGE_KEYS:
+        value = _card_binding(card, key) or {}
+        url = (value.get("image_value") or {}).get("url")
+        if not url:
+            continue
+        # Card URLs already carry ?format=jpg&name=orig; keep them verbatim and only
+        # read the format back out for the file extension.
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        ext = (query.get("format") or ["jpg"])[0].lower()
+        if ext not in ("jpg", "jpeg", "png", "webp"):
+            ext = "jpg"
+        domain = (_card_binding(card, "domain") or {}).get("string_value") or ""
+        return {
+            "kind": "card",
+            "ext": "jpg" if ext == "jpeg" else ext,
+            "url": url,
+            "card_name": card.get("name") or "",
+            "domain": domain,
+        }
+    # Newer posts use a single `unified_card` blob whose picture (and sometimes the
+    # video itself) hides inside JSON: {"media_entities": {"3_123": {...}}}.
+    unified = (_card_binding(card, "unified_card") or {}).get("string_value")
+    if unified:
+        try:
+            payload = json.loads(unified)
+        except ValueError:
+            payload = {}
+        for media in (payload.get("media_entities") or {}).values():
+            entry = media_entry(media)
+            if entry:
+                entry["card_name"] = card.get("name") or "unified_card"
+                entry["domain"] = (_card_binding(card, "domain") or {}).get("string_value") or ""
+                return entry
+    return None
+
+
+def media_entry(m: dict):
+    """One X media object (photo / video / animated_gif) in our shape."""
+    kind = m.get("type")
+    info = m.get("original_info") or {}
+    if kind == "photo":
+        url = m.get("media_url_https", "")
+        ext = url.rsplit(".", 1)[-1].lower() if "." in url else "jpg"
+        if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
+            ext = "jpg"
+        return {
+            "kind": "photo",
+            "ext": ext,
+            # name=orig keeps the uploaded bytes; forcing format=jpg would
+            # re-encode PNG screenshots.
+            "url": url + "?name=orig",
+            "width": info.get("width"),
+            "height": info.get("height"),
+        }
+    if kind in ("video", "animated_gif"):
+        info_video = m.get("video_info") or {}
+        variant = best_video(info_video.get("variants"))
+        if not variant:
+            return None
+        return {
+            "kind": "video" if kind == "video" else "gif",
+            "ext": "mp4",
+            "url": variant["url"],
+            "bitrate": variant.get("bitrate"),
+            "duration": info_video.get("duration_millis"),
+            "width": info.get("width"),
+            "height": info.get("height"),
+        }
+    return None
+
+
+def media_with_card(tweet: dict):
+    """Tweet media; falls back to the link-card image only when there is none."""
+    media = media_of(tweet)
+    if media:
+        return media
+    card = card_media_of(tweet)
+    return [card] if card else []

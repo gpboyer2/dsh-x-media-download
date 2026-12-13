@@ -28,24 +28,20 @@ the browser's cookies, and ``ffprobe`` / ``sips`` only for ``verify``.
 
 from __future__ import annotations
 
-from xmalib.const import UA, BEARER, QUERY_IDS, FEATURES, FIELD_TOGGLES, NAME_RE, HANDLE_RE, STATUS_RE
+from xmalib.const import UA, NAME_RE
 from xmalib.errors import XmaError, RateLimited
-from xmalib.model import (safe_handle, parse_target, media_name, unwrap, author_of, best_video,
-                          media_of, parse_page, tweet_record)
+from xmalib.model import (parse_target, media_name, parse_page, tweet_record)
 from xmalib.store import (load_json, save_json, free_gb, state_paths, load_state, read_tweets,
-                          append_tweets, existing_pairs, _dedupe_file, load_dedupe, save_dedupe, log)
-from xmalib.net import (query_id, gql, resolve_auth, _cookies_from_browser, _cookies_from_file,
-                        _cookies_via_helper, _find_ytdlp_python)
-from xmalib.media import _md5, find_content_duplicates, _find_same_content, download_one
+                          append_tweets, existing_pairs, load_dedupe, save_dedupe, log)
+from xmalib.net import (gql, resolve_auth, _cookies_from_browser)
+from xmalib.media import find_content_duplicates, _find_same_content, download_one
 
 import argparse
 import base64
-import hashlib
 import json
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -111,39 +107,6 @@ import urllib.request
 
 
 
-def media_entry(m: dict):
-    """One X media object (photo / video / animated_gif) in our shape."""
-    kind = m.get("type")
-    info = m.get("original_info") or {}
-    if kind == "photo":
-        url = m.get("media_url_https", "")
-        ext = url.rsplit(".", 1)[-1].lower() if "." in url else "jpg"
-        if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
-            ext = "jpg"
-        return {
-            "kind": "photo",
-            "ext": ext,
-            # name=orig keeps the uploaded bytes; forcing format=jpg would
-            # re-encode PNG screenshots.
-            "url": url + "?name=orig",
-            "width": info.get("width"),
-            "height": info.get("height"),
-        }
-    if kind in ("video", "animated_gif"):
-        info_video = m.get("video_info") or {}
-        variant = best_video(info_video.get("variants"))
-        if not variant:
-            return None
-        return {
-            "kind": "video" if kind == "video" else "gif",
-            "ext": "mp4",
-            "url": variant["url"],
-            "bitrate": variant.get("bitrate"),
-            "duration": info_video.get("duration_millis"),
-            "width": info.get("width"),
-            "height": info.get("height"),
-        }
-    return None
 
 
 
@@ -151,69 +114,12 @@ def media_entry(m: dict):
 # Link cards (a tweet that only links out, e.g. to Patreon) still show a picture on
 # the page. It is not tweet media, so the userscript never downloads it and the page
 # button stays blue forever — users read that as "you missed one". Archive it too.
-CARD_IMAGE_KEYS = (
-    "photo_image_full_size_original",   # summary / summary_large_image
-    "player_image_original",            # player / promo_video_convo (video cards)
-    "thumbnail_image_original",
-    "summary_photo_image_original",
-)
 
 
-def _card_binding(card: dict, key: str):
-    for b in card.get("binding_values") or []:
-        if b.get("key") == key:
-            return b.get("value") or {}
-    return None
 
 
-def card_media_of(tweet: dict):
-    """The link-card preview image of a tweet, if it has one."""
-    card = (tweet.get("card") or {}).get("legacy") or {}
-    if not card:
-        return None
-    for key in CARD_IMAGE_KEYS:
-        value = _card_binding(card, key) or {}
-        url = (value.get("image_value") or {}).get("url")
-        if not url:
-            continue
-        # Card URLs already carry ?format=jpg&name=orig; keep them verbatim and only
-        # read the format back out for the file extension.
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-        ext = (query.get("format") or ["jpg"])[0].lower()
-        if ext not in ("jpg", "jpeg", "png", "webp"):
-            ext = "jpg"
-        domain = (_card_binding(card, "domain") or {}).get("string_value") or ""
-        return {
-            "kind": "card",
-            "ext": "jpg" if ext == "jpeg" else ext,
-            "url": url,
-            "card_name": card.get("name") or "",
-            "domain": domain,
-        }
-    # Newer posts use a single `unified_card` blob whose picture (and sometimes the
-    # video itself) hides inside JSON: {"media_entities": {"3_123": {...}}}.
-    unified = (_card_binding(card, "unified_card") or {}).get("string_value")
-    if unified:
-        try:
-            payload = json.loads(unified)
-        except ValueError:
-            payload = {}
-        for media in (payload.get("media_entities") or {}).values():
-            entry = media_entry(media)
-            if entry:
-                entry["card_name"] = card.get("name") or "unified_card"
-                entry["domain"] = (_card_binding(card, "domain") or {}).get("string_value") or ""
-                return entry
-    return None
 
 
-def media_with_card(tweet: dict):
-    """Tweet media; falls back to the link-card image only when there is none."""
-    media = media_of(tweet)
-    if media:
-        return media
-    card = card_media_of(tweet)
-    return [card] if card else []
 
 
 
@@ -628,8 +534,9 @@ def cmd_records(args) -> int:
             continue
         if not os.path.exists(os.path.join(args.dest, ref["name"])):
             continue
+        alias_match = NAME_RE.match(ref["name"])
         records[tweet_id] = {
-            "tweetId": tweet_id, "handle": ref["name"].split("_")[0].lstrip("@"),
+            "tweetId": tweet_id, "handle": alias_match.group(1) if alias_match else "",
             "kind": "post", "files": [{"name": ref["name"], "bytes": ref.get("bytes") or 0}],
             "savedAt": None, "source": "browser", "aliasOf": ref["name"],
         }

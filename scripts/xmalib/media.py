@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
+from .errors import XmaError
 
 import hashlib
 import os
 import urllib.request
-from .const import NAME_RE
-from .store import load_json, save_json
+from .const import NAME_RE, UA
 
 
 def _md5(path: str, chunk: int = 1 << 20) -> str:

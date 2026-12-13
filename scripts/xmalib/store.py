@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
+from .const import NAME_RE
 
 import json
 import os
-import time
 
 
 def load_json(path: str, default):
