@@ -236,6 +236,7 @@ export function readSkill() {
 export const STATUS_PATH = '/api/x-media-download/status'
 export const RUN_PATH = '/api/x-media-download/run'
 export const STOP_PATH = '/api/x-media-download/stop'
+export const INJECT_PATH = '/api/x-media-download/inject'
 export const REVEAL_PATH = '/api/x-media-download/reveal'
 
 function countLines(file) {
@@ -433,6 +434,9 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
         ['plan', ['plan', state.handle, '--dest', dest, '--state', accountDir]],
         ['download', ['download', '--dest', dest, '--state', accountDir]],
         ['records', ['records', '--dest', dest, '--out', path.join(accountDir, 'records.json')]],
+        // 最后一步把记录写进已打开的 X 标签页；没开标签页就跳过，不算失败
+        ['inject', ['inject', '--records', path.join(accountDir, 'records.json'),
+                    '--url-contains', `/${state.handle}/`, '--allow-missing']],
       ]
       for (const [phase, argv] of steps) {
         if (state.stopped) break
@@ -480,6 +484,20 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
       saveJson(uiFile(), { url: input.url, dest: input.dest })
       run(input.url, input.dest)
       return { started: true, handle: input.handle, dest: input.dest }
+    },
+    async inject(handle) {
+      const target = String(handle || state.handle || '').trim()
+      if (!/^[A-Za-z0-9_]{1,15}$/.test(target)) throw new Error('先跑一次，或指定账号')
+      const python = await resolvePython()
+      const records = path.join(dir(), target, 'records.json')
+      if (!fs.existsSync(records)) throw new Error(`没有找到 ${target} 的记录文件，先跑一次下载`)
+      const code = await runStep('inject', ['inject', '--records', records,
+        '--url-contains', `/${target}/`, '--allow-missing'], python)
+      const tail = state.lines.slice(-3).join(' ')
+      if (code !== 0) throw new Error(`写入失败（退出码 ${code}）：${tail}`)
+      state.phase = 'done'
+      state.finishedAt = Date.now()
+      return { ok: true, handle: target, records, detail: tail }
     },
     stop() {
       if (!state.child) return { stopped: false, phase: state.phase }
@@ -648,6 +666,25 @@ export function apply(ctx, config = {}) {
         requestBody: 'buffered',
         fetch: async () => jsonResponse(task.stop()),
       }), 'x-media-download: stop route')
+
+      scope.effect(() => connection.fetch.register({
+        path: INJECT_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let body = {}
+          try {
+            body = JSON.parse((await request.text()) || '{}')
+          } catch {
+            return jsonResponse({ error: '请求体不是合法 JSON' }, 400)
+          }
+          try {
+            return jsonResponse(await task.inject(body.handle))
+          } catch (error) {
+            return jsonResponse({ error: String(error?.message || error) }, 400)
+          }
+        },
+      }), 'x-media-download: inject route')
 
       scope.effect(() => connection.fetch.register({
         path: REVEAL_PATH,

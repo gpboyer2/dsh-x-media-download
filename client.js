@@ -153,6 +153,23 @@
           .finally(function () { setBusy(''); });
       }
 
+      function injectRecords() {
+        setBusy('inject');
+        setError('');
+        setNote('');
+        var handle = (task && task.handle) || (summary && summary.handle) || '';
+        api('/inject', { method: 'POST', body: { handle: handle } })
+          .then(function (r) {
+            if (r && r.detail && r.detail.indexOf('no-tab') > -1) {
+              setNote('没找到已打开的 X 标签页：先打开 https://x.com/' + handle + '/all ，再点一次');
+              return;
+            }
+            setNote('记录已写入页面，刷新 X 标签页后按钮会变成 ✓');
+          })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
+          .finally(function () { setBusy(''); });
+      }
+
       function reveal() {
         setBusy('reveal');
         api('/reveal', { method: 'POST', body: {} })
@@ -170,7 +187,7 @@
           h('div', null,
             h('h2', { className: 'xmd-title' }, 'X 媒体下载'),
             h('p', { className: 'xmd-sub' },
-              '填账号主页链接和下载目录，剩下的交给它：枚举 /all（转推取原帖）→ 串行下载 → 写回页面 ✓ 记录。')
+              '填账号主页链接和下载目录，剩下的交给它：枚举 /all（转推取原帖）→ 串行下载 → 写入页面 ✓ 记录（写完刷新 X 页面生效）。')
           ),
           h('span', { className: 'xmd-badge' + (meta.tone ? ' xmd-badge-' + meta.tone : '') }, meta.text)
         ),
@@ -206,7 +223,11 @@
             h('button', {
               type: 'button', className: 'xmd-btn xmd-btn-danger',
               disabled: !running || busy === 'stop', onClick: stop,
-            }, '停止')
+            }, '停止'),
+            h('button', {
+              type: 'button', className: 'xmd-btn xmd-btn-ghost',
+              disabled: running || busy === 'inject', onClick: injectRecords,
+            }, busy === 'inject' ? '写入中…' : '写入页面记录')
           ),
           error ? h('div', { className: 'xmd-error' }, error) : null,
           note ? h('div', { className: 'xmd-status' }, note) : null

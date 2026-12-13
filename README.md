@@ -58,8 +58,9 @@ dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-download
 | 账号主页链接 | `https://x.com/xuanbaoer9178/all` |
 | 下载目录 | `/Volumes/Twitter/twitter-2026121301` |
 
-点「开始下载」后，宿主在后台串行跑三步：枚举（`/all` + 本人 `/media`）→ 串行下载缺口 →
-把记录写回 `xmd_records_v1`。页面实时显示阶段、已枚举帖数/媒体数、记录数/失败数，以及最近
+点「开始下载」后，宿主在后台串行跑四步：枚举（`/all` + 本人 `/media`）→ 串行下载缺口 →
+生成记录表 → 写进已打开的 X 标签页（`xmd_records_v1`）。没开标签页就跳过注入，
+页面上点「写入页面记录」补一次即可；写完刷新 X 页面，按钮才变 ✓。页面实时显示阶段、已枚举帖数/媒体数、记录数/失败数，以及最近
 十几行日志；随时可以「停止」。两个参数会记住，下次打开自动回填。
 
 数据面是两条宿主路由（走 `connection.fetch`，不开新端口）：

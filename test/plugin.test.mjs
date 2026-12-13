@@ -212,7 +212,7 @@ test('client half registers a settings section', () => {
 })
 
 test('host routes answer status and reveal through connection.fetch', async () => {
-  const { apply, STATUS_PATH, REVEAL_PATH, RUN_PATH, STOP_PATH } = await import('../index.js')
+  const { apply, STATUS_PATH, REVEAL_PATH, RUN_PATH, STOP_PATH, INJECT_PATH } = await import('../index.js')
   const routes = []
   const ctx = {
     skills: { register: () => {} },
@@ -226,9 +226,9 @@ test('host routes answer status and reveal through connection.fetch', async () =
     },
   }
   apply(ctx, {})
-  assert.equal(routes.length, 4)
+  assert.equal(routes.length, 5)
   assert.deepEqual(routes.map(r => r.path).sort(),
-    [STATUS_PATH, REVEAL_PATH, RUN_PATH, STOP_PATH].sort())
+    [STATUS_PATH, REVEAL_PATH, RUN_PATH, STOP_PATH, INJECT_PATH].sort())
   assert.deepEqual(routes.find(r => r.path === STATUS_PATH).methods, ['GET'])
   assert.deepEqual(routes.find(r => r.path === REVEAL_PATH).methods, ['POST'])
   assert.deepEqual(routes.find(r => r.path === RUN_PATH).methods, ['POST'])
@@ -326,7 +326,7 @@ test('task runner walks plan → download → records and records the log', asyn
   runner.start('https://x.com/someone/all', path.join(dir, 'out'))
   await new Promise(resolve => setTimeout(resolve, 80))
   const snap = runner.snapshot()
-  assert.deepEqual(calls, ['plan', 'download', 'records'])
+  assert.deepEqual(calls, ['plan', 'download', 'records', 'inject'])
   assert.equal(snap.phase, 'done')
   assert.equal(snap.handle, 'someone')
   assert.ok(snap.log.some(line => line.includes('running plan')))

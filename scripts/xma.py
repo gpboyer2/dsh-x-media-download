@@ -809,6 +809,24 @@ def download_one(url: str, path: str) -> int:
     return total
 
 
+def existing_pairs(dest: str):
+    """(tweet_id, index) already on disk — the handle prefix is ignored on purpose.
+
+    Authors rename themselves; the same media then shows up under a different
+    `@handle_tweetId_index` name. Deduping by the pair keeps one copy.
+    """
+    pairs = set()
+    if not os.path.isdir(dest):
+        return pairs
+    for fn in os.listdir(dest):
+        if fn.startswith("._") or fn.endswith(".part"):
+            continue
+        m = NAME_RE.match(fn)
+        if m:
+            pairs.add((m.group(2), int(m.group(3))))
+    return pairs
+
+
 def cmd_download(args) -> int:
     rows = read_tweets(args.state)
     if not rows:
@@ -830,11 +848,12 @@ def cmd_download(args) -> int:
             jobs.append((rec, idx, m))
     state = load_json(os.path.join(args.state, "download.json"),
                       {"files": 0, "bytes": 0, "skipped": 0, "failed": 0})
-    log(f"jobs={len(jobs)} skip_ids={len(skip_ids)} free={free_gb(args.dest):.1f}GB")
+    on_disk = existing_pairs(args.dest)
+    log(f"jobs={len(jobs)} skip_ids={len(skip_ids)} on_disk={len(on_disk)} free={free_gb(args.dest):.1f}GB")
     since_rest = state.get("since_rest", 0)
     for n, (rec, idx, m) in enumerate(jobs, 1):
         path = os.path.join(args.dest, media_name(rec["handle"], rec["tweet_id"], idx, m["ext"]))
-        if os.path.exists(path) and os.path.getsize(path) > 0:
+        if (rec["tweet_id"], idx) in on_disk or (os.path.exists(path) and os.path.getsize(path) > 0):
             state["skipped"] += 1
             continue
         if os.path.exists(path + ".part"):
@@ -1019,6 +1038,10 @@ def cmd_inject(args) -> int:
         b64 = base64.b64encode(json.dumps(batch, ensure_ascii=False).encode()).decode()
         js = INJECT_JS.replace("{b64}", b64).replace('"', '\\"')
         target = _osascript(FIND_TAB.replace("{needle}", args.url_contains))
+        if not target and getattr(args, "allow_missing", False):
+            print(json.dumps({"injected": 0, "reason": "no-tab", "needle": args.url_contains},
+                             ensure_ascii=False))
+            return 0
         if not target:
             raise XmaError(
                 f"no Chrome tab whose URL contains {args.url_contains!r}; open the profile "
@@ -1120,6 +1143,8 @@ def build_parser():
     inj.add_argument("--records", required=True)
     inj.add_argument("--url-contains", required=True, help="substring of the profile tab URL")
     inj.add_argument("--chunk", type=int, default=70)
+    inj.add_argument("--allow-missing", action="store_true",
+                     help="没有打开的 X 标签页时不报错，只回 injected=0（后台流水线用）")
     inj.set_defaults(func=cmd_inject)
 
     disc = sub.add_parser("discover", help="try to read current GraphQL query ids")
