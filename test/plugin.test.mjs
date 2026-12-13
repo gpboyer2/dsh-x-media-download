@@ -159,3 +159,54 @@ test('apply() rejects a missing skill file instead of faking one', async () => {
   const { readSkill } = await import('../index.js')
   assert.ok(readSkill().includes('X 账号全量媒体归档'))
 })
+
+test('settings payload summarises the state directory', async () => {
+  const { buildStatusPayload, summarizeState } = await import('../index.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-state-'))
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+    handle: 'someone', user_id: '42', tweets: 3, media: 5, pages: 2, done: true,
+  }))
+  fs.writeFileSync(path.join(dir, 'tweets.jsonl'), '{"tweet_id":"1"}\n{"tweet_id":"2"}\n')
+  fs.writeFileSync(path.join(dir, 'failures.jsonl'), '{"name":"a"}\n')
+  fs.writeFileSync(path.join(dir, 'records.json'), JSON.stringify({ 1: {}, 2: {} }))
+
+  const summary = summarizeState(dir)
+  assert.equal(summary.handle, 'someone')
+  assert.equal(summary.tweets, 2)
+  assert.equal(summary.media, 5)
+  assert.equal(summary.pages, 2)
+  assert.equal(summary.done, true)
+  assert.equal(summary.failures, 1)
+  assert.equal(summary.records, 2)
+  assert.ok(summary.updatedAt > 0)
+
+  const payload = buildStatusPayload({
+    stateDir: dir, python: '/usr/bin/python3', version: '0.2.0',
+    tools: ['x_media_plan'], skill: true,
+  })
+  assert.equal(payload.version, '0.2.0')
+  assert.equal(payload.python, '/usr/bin/python3')
+  assert.equal(payload.summary.handle, 'someone')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('a missing state directory degrades to nulls instead of throwing', async () => {
+  const { summarizeState } = await import('../index.js')
+  const summary = summarizeState('/nonexistent/xma-state-dir')
+  assert.equal(summary.handle, null)
+  assert.equal(summary.failures, 0)
+  assert.equal(summary.records, null)
+})
+
+test('client half registers a settings section', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
+  assert.ok(source.includes('window.__ModuleLoader__.load'), 'must use the DSH client module format')
+  assert.ok(source.includes("ctx.slots.register"), 'must register through the slots service')
+  assert.ok(source.includes("'settings.section'"), 'must target the settings.section slot')
+  assert.ok(source.includes("id: 'x-media-archive'"), 'section id must match the plugin')
+  assert.ok(source.includes('/api/x-media-archive'), 'must read the host route')
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.exports['./client'], './client.js')
+  assert.equal(pkg.dsh.client.platform, 'web')
+  assert.ok(pkg.files.includes('client.js'))
+})

@@ -230,6 +230,83 @@ export function readSkill() {
   return fs.readFileSync(SKILL_FILE, 'utf8')
 }
 
+/** 设置页用的 HTTP 路由（Host 侧注册，客户端 fetch 同名路径）。 */
+export const STATUS_PATH = '/api/x-media-archive/status'
+export const REVEAL_PATH = '/api/x-media-archive/reveal'
+
+function countLines(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n').filter(line => line.trim()).length
+  } catch {
+    return 0
+  }
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 状态目录的只读摘要：设置页拿它渲染「上次枚举到哪、还剩多少失败」。
+ * 目录不存在时各项为 null，不抛错。
+ */
+export function summarizeState(stateDir) {
+  const dir = expandHome(stateDir)
+  const state = readJson(path.join(dir, 'state.json')) || {}
+  const records = readJson(path.join(dir, 'records.json'))
+  let updatedAt = null
+  try {
+    updatedAt = fs.statSync(path.join(dir, 'state.json')).mtimeMs
+  } catch {
+    updatedAt = null
+  }
+  return {
+    stateDir: dir,
+    exists: Boolean(state.user_id || fs.existsSync(dir)),
+    handle: state.handle || null,
+    tweets: countLines(path.join(dir, 'tweets.jsonl')) || state.tweets || null,
+    media: state.media ?? null,
+    pages: state.pages ?? null,
+    done: Boolean(state.done),
+    failures: countLines(path.join(dir, 'failures.jsonl')),
+    records: records ? Object.keys(records).length : null,
+    updatedAt,
+  }
+}
+
+/** 组装 status 响应（纯函数，便于测试）。 */
+export function buildStatusPayload({ stateDir, python, version, tools, skill }) {
+  return {
+    name: 'dsh-x-media-archive',
+    version: version || null,
+    python: python || null,
+    stateDir: expandHome(stateDir),
+    skill: Boolean(skill),
+    tools: tools || [],
+    summary: summarizeState(stateDir),
+  }
+}
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  })
+}
+
+/** 包版本，给设置页显示。 */
+function packageVersion() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'package.json'), 'utf8')).version || null
+  } catch {
+    return null
+  }
+}
+
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {Partial<typeof DEFAULTS>} config
@@ -319,4 +396,55 @@ export function apply(ctx, config = {}) {
       return run(injectArgs(args), exec)
     },
   })
+
+  // ---- 设置页的数据面：只读状态 + 打开状态目录 ----
+  // 走 connection.fetch（客户端用普通 fetch 打同名路径），
+  // 这样设置页不需要任何额外权限，也不用开新端口。
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection'], scope => {
+      const connection = scope.connection
+      if (!connection || typeof connection.fetch?.register !== 'function') return
+
+      const toolNames = [
+        'x_media_plan', 'x_media_download', 'x_media_records',
+        'x_media_verify', 'x_media_inject',
+      ]
+
+      scope.effect(() => connection.fetch.register({
+        path: STATUS_PATH,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async () => {
+          let python = null
+          try {
+            python = await resolvePython()
+          } catch {
+            python = null
+          }
+          return jsonResponse(buildStatusPayload({
+            stateDir: settings.stateDir,
+            python,
+            version: packageVersion(),
+            tools: toolNames,
+            skill: true,
+          }))
+        },
+      }), 'x-media-archive: status route')
+
+      scope.effect(() => connection.fetch.register({
+        path: REVEAL_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async () => {
+          const dir = expandHome(settings.stateDir)
+          fs.mkdirSync(dir, { recursive: true })
+          const opener = process.platform === 'darwin' ? 'open' : 'xdg-open'
+          await new Promise((resolve, reject) => {
+            execFile(opener, [dir], error => (error ? reject(error) : resolve()))
+          })
+          return jsonResponse({ ok: true, dir })
+        },
+      }), 'x-media-archive: reveal route')
+    })
+  }
 }

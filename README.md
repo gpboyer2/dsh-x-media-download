@@ -46,6 +46,15 @@ dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-archive
 > 插件不 import 任何 `@deepseek-ai/*` 运行时包（工具定义用宿主 registry 直接接受的
 > JSON Schema 形态），peer 只是元数据。
 
+## 设置页
+
+装好后 **设置 → X 媒体归档** 有一张自己的卡片：运行环境（python 解释器、状态目录）、
+上次枚举（账号、帖数/媒体数、翻了几页、是否到底、记录数/失败数、更新时间）、
+以及「刷新状态」「在 Finder 中打开状态目录」两个按钮。
+
+数据来自 Host 侧的只读路由 `/api/x-media-archive/status`（走 `connection.fetch`，
+不开新端口、不要额外权限）；客户端只是渲染，不改任何配置。
+
 ## 五个工具
 
 | 工具 | 做什么 | 会不会写文件 |
