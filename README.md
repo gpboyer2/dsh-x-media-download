@@ -168,14 +168,19 @@ lib/utils/target.js      账号链接 → handle、两个必填参数校验
 lib/cli/args.js          参数 → xma.py 命令行
 lib/cli/python.js        跑子进程、挑带 yt-dlp 的解释器
 lib/state/summary.js     状态目录摘要、status 响应
-lib/task/runner.js       plan → dedupe → download → records → inject
+lib/task/state.js        任务状态、日志缓冲、账号目录推断、进度与快照（纯函数）
+lib/task/steps.js        流水线步骤表（harvest 为可选步骤）
+lib/task/runner.js       编排：spawn、串行调度、停止、注入重试
 lib/http/routes.js       设置页的 5 条路由
 lib/tools/schemas.js     5 个工具的参数 schema
 lib/tools/register.js    5 个工具的注册
 lib/skill.js             运行时技能
 client.js                浏览器 bundle（由 scripts/build-client.mjs 生成）
-src/client/*.js          客户端源码：config / styles / api / components / bootstrap
-scripts/xma.py           CLI 入口
+src/client/*.js          客户端源码：config / format / styles / api / components / bootstrap
+scripts/xma.py           CLI 入口（只转发 xmalib.cli.main）
+scripts/xmalib/cli.py    argparse、--emit-cookies、统一异常出口
+scripts/xmalib/commands/ 子命令包：enumerate / harvest / download / records / verify / inject / dedupe / discover
+scripts/xmalib/shell.py  找标签页、执行 JS（AppleScript 公共层）
 scripts/xmalib/          Python 公共库：const / errors / model / store / net / media
 skill/SKILL.md           作业规范与踩坑清单（模型加载的正文）
 ```
