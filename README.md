@@ -20,7 +20,7 @@
 ## 安装
 
 ```bash
-dsh plugin add github:gpboyer2/dsh-x-media-archive
+dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-archive
 ```
 
 装完重启 Harness。仓库自带 `cordis.patch.yml` 与 `dsh.bundle` 声明，按 profile 插件流程组合即可。
@@ -28,7 +28,7 @@ dsh plugin add github:gpboyer2/dsh-x-media-archive
 本地开发时也可以直接链接：
 
 ```bash
-dsh plugin add link:$HOME/Desktop/Project/dsh-x-media-archive
+dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-archive
 ```
 
 ### 运行环境
@@ -41,6 +41,10 @@ dsh plugin add link:$HOME/Desktop/Project/dsh-x-media-archive
 
 插件会自动在 `python3`、`/opt/homebrew/bin/python3`、`/usr/bin/python3` 里挑一个能
 `import yt_dlp` 的解释器；也可以用配置项 `python` 或环境变量 `XMA_PYTHON` 指定。
+
+> `link:` 安装时 pnpm 会提示 peerDependency `@deepseek-ai/cordis` 未解析。这是预期的：
+> 插件不 import 任何 `@deepseek-ai/*` 运行时包（工具定义用宿主 registry 直接接受的
+> JSON Schema 形态），peer 只是元数据。
 
 ## 五个工具
 

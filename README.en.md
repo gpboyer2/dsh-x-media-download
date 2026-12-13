@@ -14,7 +14,7 @@ drives it through five tools.
 ## Install
 
 ```bash
-dsh plugin add github:gpboyer2/dsh-x-media-archive
+dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-archive
 ```
 
 Restart Harness. The repo ships `cordis.patch.yml` and the `dsh.bundle` declaration.
