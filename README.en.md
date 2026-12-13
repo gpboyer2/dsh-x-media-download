@@ -1,6 +1,6 @@
-# dsh-x-media-archive
+# dsh-x-media-download
 
-Archive **every media item of an X (Twitter) account** to local disk: page the whole `/all`
+Download **every media item of an X (Twitter) account** to local disk: page the whole `/all`
 timeline by Bottom cursor (retweets collapse onto the original post), add the account's own
 `/media` timeline, download the gap serially, write the userscript record table back, and
 verify with ffprobe / sips.
@@ -18,7 +18,7 @@ button stays blue forever; the plugin archives them and writes the record itself
 ## Install
 
 ```bash
-dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-archive
+dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-download
 ```
 
 Restart Harness. The repo ships `cordis.patch.yml` and the `dsh.bundle` declaration.
@@ -64,11 +64,11 @@ Five fixed phases (enumerate → report → download → write records → verif
 
 ```yaml
 - insert:
-    - id: x-media-archive
-      name: dsh-x-media-archive
+    - id: x-media-download
+      name: dsh-x-media-download
       config:
         python: ""
-        stateDir: ~/.dsh/plugin-state/x-media-archive
+        stateDir: ~/.dsh/plugin-state/x-media-download
         timeoutMs: 3600000
 ```
 

@@ -1,11 +1,11 @@
 {
-  "name": "dsh-x-media-archive",
+  "name": "dsh-x-media-download",
   "version": "0.3.0",
-  "description": "把 X（推特）账号的全部媒体按可复现、可断点、可验收的方式归档到本地：/all 游标枚举、原推命名、油猴记录回写、ffprobe 验收。",
+  "description": "把 X（推特）账号的全部媒体下载到本地：/all 游标枚举、原推命名、油猴记录回写、ffprobe 验收；设置页填两个必填参数即可开跑。",
   "license": "MIT",
   "meta": {
-    "title": "X 全量媒体归档",
-    "description": "枚举账号 /all（含转推原帖）与本人 /media，串行下载缺口，回写油猴记录并验收；附整套作业规范与踩坑清单。"
+    "title": "X 媒体下载",
+    "description": "填账号主页链接和下载目录，后台串行把 /all（含转推原帖）与本人 /media 的媒体下到本地，并写回页面 ✓ 记录。"
   },
   "type": "module",
   "main": "index.js",
@@ -22,11 +22,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/gpboyer2/dsh-x-media-archive.git"
+    "url": "git+https://github.com/gpboyer2/dsh-x-media-download.git"
   },
-  "homepage": "https://github.com/gpboyer2/dsh-x-media-archive#readme",
+  "homepage": "https://github.com/gpboyer2/dsh-x-media-download#readme",
   "bugs": {
-    "url": "https://github.com/gpboyer2/dsh-x-media-archive/issues"
+    "url": "https://github.com/gpboyer2/dsh-x-media-download/issues"
   },
   "keywords": [
     "deepseek-harness",
@@ -36,8 +36,7 @@
     "twitter",
     "x",
     "media",
-    "archive",
-    "graphql"
+    "download"
   ],
   "engines": {
     "node": ">=18"

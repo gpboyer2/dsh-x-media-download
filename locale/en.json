@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "X media archive",
-    "description": "Enumerate an X account's /all timeline (retweets resolved to the original post) plus its own /media, download the gap serially, write the userscript record table back, and verify every file."
+    "title": "X media download",
+    "description": "Give it a profile URL and a destination folder: it pages /all (retweets resolved to the original post) plus the own /media tab, downloads serially, and writes the userscript records back."
   }
 }

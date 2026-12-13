@@ -27,7 +27,7 @@ function python() {
 }
 
 test('plugin metadata', () => {
-  assert.equal(name, 'x-media-archive')
+  assert.equal(name, 'x-media-download')
   assert.deepEqual(inject, ['tools', 'skills'])
   assert.match(DEFAULTS.stateDir, /plugin-state/)
   assert.ok(!DEFAULTS.stateDir.startsWith('/tmp'), 'state must never default to /tmp')
@@ -122,7 +122,7 @@ test('bundle patch and package manifest point at shipped files', () => {
     if (file.includes('*')) continue
     assert.ok(fs.existsSync(path.join(ROOT, file)), `missing shipped file ${file}`)
   }
-  assert.ok(fs.readFileSync(path.join(ROOT, 'cordis.patch.yml'), 'utf8').includes('dsh-x-media-archive'))
+  assert.ok(fs.readFileSync(path.join(ROOT, 'cordis.patch.yml'), 'utf8').includes('dsh-x-media-download'))
 })
 
 test('apply() registers one skill and five tools against a fake context', async () => {
@@ -135,7 +135,7 @@ test('apply() registers one skill and five tools against a fake context', async 
   }
   apply(ctx, {})
   assert.equal(skills.length, 1)
-  assert.equal(skills[0].name, 'x-media-archive')
+  assert.equal(skills[0].name, 'x-media-download')
   assert.ok(skills[0].content.length > 1500, 'skill body should be the real runbook')
   assert.deepEqual(skills[0].invocation, { modelInvocable: true, userInvocable: true })
 
@@ -157,7 +157,7 @@ test('apply() registers one skill and five tools against a fake context', async 
 
 test('apply() rejects a missing skill file instead of faking one', async () => {
   const { readSkill } = await import('../index.js')
-  assert.ok(readSkill().includes('X 账号全量媒体归档'))
+  assert.ok(readSkill().includes('X 媒体下载'))
 })
 
 test('settings payload summarises the state directory', async () => {
@@ -203,8 +203,8 @@ test('client half registers a settings section', () => {
   assert.ok(source.includes('window.__ModuleLoader__.load'), 'must use the DSH client module format')
   assert.ok(source.includes("ctx.slots.register"), 'must register through the slots service')
   assert.ok(source.includes("'settings.section'"), 'must target the settings.section slot')
-  assert.ok(source.includes("id: 'x-media-archive'"), 'section id must match the plugin')
-  assert.ok(source.includes('/api/x-media-archive'), 'must read the host route')
+  assert.ok(source.includes("id: 'x-media-download'"), 'section id must match the plugin')
+  assert.ok(source.includes('/api/x-media-download'), 'must read the host route')
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   assert.equal(pkg.exports['./client'], './client.js')
   assert.equal(pkg.dsh.client.platform, 'web')
@@ -212,7 +212,7 @@ test('client half registers a settings section', () => {
 })
 
 test('host routes answer status and reveal through connection.fetch', async () => {
-  const { apply, STATUS_PATH, REVEAL_PATH } = await import('../index.js')
+  const { apply, STATUS_PATH, REVEAL_PATH, RUN_PATH, STOP_PATH } = await import('../index.js')
   const routes = []
   const ctx = {
     skills: { register: () => {} },
@@ -226,16 +226,19 @@ test('host routes answer status and reveal through connection.fetch', async () =
     },
   }
   apply(ctx, {})
-  assert.equal(routes.length, 2)
-  assert.deepEqual(routes.map(r => r.path).sort(), [STATUS_PATH, REVEAL_PATH].sort())
+  assert.equal(routes.length, 4)
+  assert.deepEqual(routes.map(r => r.path).sort(),
+    [STATUS_PATH, REVEAL_PATH, RUN_PATH, STOP_PATH].sort())
   assert.deepEqual(routes.find(r => r.path === STATUS_PATH).methods, ['GET'])
   assert.deepEqual(routes.find(r => r.path === REVEAL_PATH).methods, ['POST'])
+  assert.deepEqual(routes.find(r => r.path === RUN_PATH).methods, ['POST'])
+  assert.deepEqual(routes.find(r => r.path === STOP_PATH).methods, ['POST'])
 
   const response = await routes.find(r => r.path === STATUS_PATH).fetch({ method: 'GET' })
   assert.equal(response.status, 200)
   assert.match(response.headers.get('content-type'), /application\/json/)
   const body = await response.json()
-  assert.equal(body.name, 'dsh-x-media-archive')
+  assert.equal(body.name, 'dsh-x-media-download')
   assert.equal(body.tools.length, 5)
   assert.equal(body.skill, true)
   assert.ok(body.summary && typeof body.summary.stateDir === 'string')
@@ -256,7 +259,7 @@ test('client half loads in the module loader and registers one settings section'
   }
   vm.runInNewContext(code, sandbox)
   assert.ok(captured, 'client.js must call window.__ModuleLoader__.load')
-  assert.equal(captured.id, 'dsh-x-media-archive')
+  assert.equal(captured.id, 'dsh-x-media-download')
 
   const fakeReact = { createElement: () => null, useState: () => [null, () => {}], useEffect: () => {} }
   const plugin = captured.factory(spec => {
@@ -276,7 +279,60 @@ test('client half loads in the module loader and registers one settings section'
   })
   assert.equal(registered.length, 1)
   assert.equal(registered[0].spec.name, 'settings.section')
-  assert.equal(registered[0].spec.id, 'x-media-archive')
-  assert.equal(registered[0].spec.label(), 'X 媒体归档')
+  assert.equal(registered[0].spec.id, 'x-media-download')
+  assert.equal(registered[0].spec.label(), 'X 媒体下载')
   assert.equal(typeof registered[0].component, 'function')
+})
+
+test('validateRunInput requires both parameters and a sane destination', async () => {
+  const { validateRunInput } = await import('../index.js')
+  assert.deepEqual(validateRunInput('https://x.com/someone/all', '/Volumes/T/twitter-1'), {
+    handle: 'someone', url: 'https://x.com/someone/all', dest: '/Volumes/T/twitter-1',
+  })
+  assert.equal(validateRunInput('someone', '~/Downloads/x').handle, 'someone')
+  assert.throws(() => validateRunInput('', '/Volumes/T/x'), /必填/)
+  assert.throws(() => validateRunInput('https://x.com/someone/all', ''), /必填/)
+  assert.throws(() => validateRunInput('https://example.com/nope', '/Volumes/T/x'), /看起来不对/)
+  assert.throws(() => validateRunInput('someone', 'relative/path'), /绝对路径/)
+  assert.throws(() => validateRunInput('someone', '/'), /根目录/)
+})
+
+test('task runner walks plan → download → records and records the log', async () => {
+  const { createTaskRunner } = await import('../index.js')
+  const { EventEmitter } = await import('node:events')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-run-'))
+  const calls = []
+  const fakeSpawn = (python, argv) => {
+    calls.push(argv[1])
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdout.setEncoding = () => {}
+    child.stderr.setEncoding = () => {}
+    child.kill = () => { child.killed = true }
+    setTimeout(() => {
+      child.stdout.emit('data', `running ${argv[1]}\n`)
+      child.stdout.emit('end')
+      child.emit('close', 0, null)
+    }, 0)
+    return child
+  }
+  const runner = createTaskRunner({
+    settings: { stateDir: dir },
+    resolvePython: async () => '/usr/bin/python3',
+    spawnImpl: fakeSpawn,
+  })
+  assert.equal(runner.snapshot().phase, 'idle')
+  runner.start('https://x.com/someone/all', path.join(dir, 'out'))
+  await new Promise(resolve => setTimeout(resolve, 80))
+  const snap = runner.snapshot()
+  assert.deepEqual(calls, ['plan', 'download', 'records'])
+  assert.equal(snap.phase, 'done')
+  assert.equal(snap.handle, 'someone')
+  assert.ok(snap.log.some(line => line.includes('running plan')))
+  assert.deepEqual(runner.form(), { url: 'https://x.com/someone/all', dest: path.join(dir, 'out') })
+  const again = runner.start('someone', path.join(dir, 'out2'))
+  assert.equal(again.started, true)
+  await new Promise(resolve => setTimeout(resolve, 80))
+  fs.rmSync(dir, { recursive: true, force: true })
 })

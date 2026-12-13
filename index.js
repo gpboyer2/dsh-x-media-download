@@ -1,10 +1,10 @@
 /**
- * dsh-x-media-archive — 把一个 X 账号的全部媒体，按可复现、可断点、可验收的方式
+ * dsh-x-media-download — 把一个 X 账号的全部媒体，按可复现、可断点、可验收的方式
  * 落到本地盘上。
  *
  * 插件做两件事：
  *
- *   1. 注册一个运行时技能 `x-media-archive`：整套作业规范（枚举 / 下载 / 磁盘 /
+ *   1. 注册一个运行时技能 `x-media-download`：整套作业规范（枚举 / 下载 / 磁盘 /
  *      记录回写 / 验收）与踩过的坑，模型按需加载，不必每次重讲。
  *   2. 注册 5 个工具，直接驱动随包分发的 `scripts/xma.py`：
  *        x_media_plan      枚举 + 报缺口（不下载）
@@ -16,19 +16,19 @@
  * 设计约束（与 dsh-finish-line 一致，link 安装最稳）：
  *   - 不 import 任何 `@deepseek-ai/*` 运行时包，只用 ctx 注入的宿主服务与
  *     Node 内置模块；工具定义用宿主 registry 直接接受的 JSON Schema 形态。
- *   - 状态只写 `~/.dsh/plugin-state/x-media-archive/`，绝不落 /tmp。
+ *   - 状态只写 `~/.dsh/plugin-state/x-media-download/`，绝不落 /tmp。
  *
- * @module dsh-x-media-archive
+ * @module dsh-x-media-download
  */
 
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 /** 插件 id，需与 cordis.patch.yml 的 id 一致。 */
-export const name = 'x-media-archive'
+export const name = 'x-media-download'
 
 /** 依赖的宿主服务。 */
 export const inject = ['tools', 'skills']
@@ -42,7 +42,7 @@ export const DEFAULTS = {
   /** Python 解释器；留空则自动挑一个能 import yt_dlp 的。 */
   python: '',
   /** 状态目录（游标、已枚举推文、失败清单）。 */
-  stateDir: '~/.dsh/plugin-state/x-media-archive',
+  stateDir: '~/.dsh/plugin-state/x-media-download',
   /** 单次 CLI 调用的超时；枚举一整条时间线可能跑十几分钟。 */
   timeoutMs: 3_600_000,
   /** 是否把作业规范注册成运行时技能（关掉后模型仍可用工具，但不再出现在技能列表）。 */
@@ -55,7 +55,7 @@ const PLAN_SCHEMA = {
   properties: {
     handle: { type: 'string', required: true, description: '账号 handle、@handle 或 https://x.com/<handle>/all' },
     dest: { type: 'string', required: true, description: '下载目标目录（外置盘请写绝对路径）' },
-    state: { type: 'string', description: '状态目录，默认 ~/.dsh/plugin-state/x-media-archive' },
+    state: { type: 'string', description: '状态目录，默认 ~/.dsh/plugin-state/x-media-download' },
     scan: { type: 'array', items: { type: 'string' }, description: '额外视为“已下载”的目录，可多个' },
     maxPages: { type: 'integer', description: '最多翻几页，0 = 翻到底' },
     refresh: { type: 'boolean', description: '已翻到底后仍从最新重翻一遍' },
@@ -233,8 +233,10 @@ export function readSkill() {
 }
 
 /** 设置页用的 HTTP 路由（Host 侧注册，客户端 fetch 同名路径）。 */
-export const STATUS_PATH = '/api/x-media-archive/status'
-export const REVEAL_PATH = '/api/x-media-archive/reveal'
+export const STATUS_PATH = '/api/x-media-download/status'
+export const RUN_PATH = '/api/x-media-download/run'
+export const STOP_PATH = '/api/x-media-download/stop'
+export const REVEAL_PATH = '/api/x-media-download/reveal'
 
 function countLines(file) {
   try {
@@ -242,6 +244,17 @@ function countLines(file) {
   } catch {
     return 0
   }
+}
+
+function loadJson(file) {
+  return readJson(file)
+}
+
+function saveJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = file + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8')
+  fs.renameSync(tmp, file)
 }
 
 function readJson(file) {
@@ -281,15 +294,17 @@ export function summarizeState(stateDir) {
 }
 
 /** 组装 status 响应（纯函数，便于测试）。 */
-export function buildStatusPayload({ stateDir, python, version, tools, skill }) {
+export function buildStatusPayload({ stateDir, python, version, tools, skill, task, form }) {
   return {
-    name: 'dsh-x-media-archive',
+    name: 'dsh-x-media-download',
     version: version || null,
     python: python || null,
     stateDir: expandHome(stateDir),
     skill: Boolean(skill),
     tools: tools || [],
     summary: summarizeState(stateDir),
+    task: task || { phase: 'idle', log: [] },
+    form: form || { url: '', dest: '' },
   }
 }
 
@@ -309,6 +324,172 @@ function packageVersion() {
   }
 }
 
+
+/**
+ * 校验设置页的两个必填参数：账号主页链接 + 下载目录。
+ * @returns {{handle: string, url: string, dest: string}}
+ */
+export function validateRunInput(url, dest) {
+  const rawUrl = String(url || '').trim()
+  const rawDest = String(dest || '').trim()
+  if (!rawUrl) throw new Error('账号主页链接必填，例如 https://x.com/name/all')
+  if (!rawDest) throw new Error('下载目录必填，例如 /Volumes/Twitter/twitter-2026121301')
+  const handle = parseHandle(rawUrl)
+  if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) {
+    throw new Error('账号主页链接看起来不对：形如 https://x.com/<账号>/all 或直接写账号名')
+  }
+  if (!rawDest.startsWith('/') && !rawDest.startsWith('~')) {
+    throw new Error('下载目录要写绝对路径（或 ~/ 开头）')
+  }
+  const dir = expandHome(rawDest)
+  if (!path.isAbsolute(dir)) throw new Error('下载目录要写绝对路径（或 ~/ 开头）')
+  if (dir === '/' || dir === os.homedir()) throw new Error('别把根目录或家目录当下载目录')
+  return { handle, url: rawUrl, dest: dir }
+}
+
+/**
+ * 设置页背后的任务：plan → download → records，串行、单实例、可停。
+ * 状态只活在宿主进程里，进度来自子进程输出；持久化只写 ui.json（表单回填）。
+ */
+export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn }) {
+  const dir = () => expandHome(settings.stateDir)
+  const uiFile = () => path.join(dir(), 'ui.json')
+  const state = {
+    phase: 'idle', url: '', dest: '', handle: '',
+    startedAt: null, finishedAt: null, exitCode: null, error: '',
+    lines: [], child: null, stopped: false,
+  }
+
+  const push = (line) => {
+    if (!line) return
+    state.lines.push(line)
+    if (state.lines.length > 400) state.lines.splice(0, state.lines.length - 400)
+  }
+
+  function form() {
+    const saved = loadJson(uiFile()) || {}
+    return { url: saved.url || state.url || '', dest: saved.dest || state.dest || '' }
+  }
+
+  function snapshot() {
+    return {
+      phase: state.phase,
+      url: state.url,
+      dest: state.dest,
+      handle: state.handle,
+      startedAt: state.startedAt,
+      finishedAt: state.finishedAt,
+      exitCode: state.exitCode,
+      error: state.error,
+      running: Boolean(state.child),
+      log: state.lines.slice(-40),
+    }
+  }
+
+  function runStep(phase, argv, python) {
+    state.phase = phase
+    push(`$ xma.py ${argv.join(' ')}`)
+    return new Promise((resolve) => {
+      const child = spawnImpl(python, [CLI, ...argv], {
+        cwd: PLUGIN_DIR,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      })
+      state.child = child
+      const pipe = (stream) => {
+        let buffer = ''
+        stream.setEncoding('utf8')
+        stream.on('data', (chunk) => {
+          buffer += chunk
+          const parts = buffer.split('\n')
+          buffer = parts.pop() || ''
+          for (const line of parts) push(line)
+        })
+        stream.on('end', () => { if (buffer) push(buffer) })
+      }
+      pipe(child.stdout)
+      pipe(child.stderr)
+      child.on('error', (error) => {
+        push(`启动失败：${error.message}`)
+        state.child = null
+        state.exitCode = -1
+        resolve(-1)
+      })
+      child.on('close', (code, signal) => {
+        state.child = null
+        state.exitCode = code
+        if (signal) push(`进程被信号 ${signal} 结束`)
+        resolve(code == null ? -1 : code)
+      })
+    })
+  }
+
+  async function run(url, dest) {
+    try {
+      const python = await resolvePython()
+      const steps = [
+        ['plan', ['plan', state.handle, '--dest', dest, '--state', dir()]],
+        ['download', ['download', '--dest', dest, '--state', dir()]],
+        ['records', ['records', '--dest', dest, '--out', path.join(dir(), 'records.json')]],
+      ]
+      for (const [phase, argv] of steps) {
+        if (state.stopped) break
+        const code = await runStep(phase, argv, python)
+        if (state.stopped) break
+        if (code !== 0) {
+          state.phase = 'error'
+          state.error = `${phase} 失败（退出码 ${code}），看下面的日志`
+          state.finishedAt = Date.now()
+          return
+        }
+      }
+      if (state.stopped) {
+        state.phase = 'stopped'
+      } else {
+        state.phase = 'done'
+      }
+      state.finishedAt = Date.now()
+    } catch (error) {
+      state.phase = 'error'
+      state.error = String(error?.message || error)
+      state.finishedAt = Date.now()
+    }
+  }
+
+  return {
+    form,
+    snapshot,
+    start(url, dest) {
+      if (state.child) throw new Error('已经有一个任务在跑，先等它结束或点停止')
+      const input = validateRunInput(url, dest)
+      state.phase = 'plan'
+      state.url = input.url
+      state.dest = input.dest
+      state.handle = input.handle
+      state.startedAt = Date.now()
+      state.finishedAt = null
+      state.exitCode = null
+      state.error = ''
+      state.stopped = false
+      state.lines = []
+      fs.mkdirSync(dir(), { recursive: true })
+      saveJson(uiFile(), { url: input.url, dest: input.dest })
+      run(input.url, input.dest)
+      return { started: true, handle: input.handle, dest: input.dest }
+    },
+    stop() {
+      if (!state.child) return { stopped: false, phase: state.phase }
+      state.stopped = true
+      push('收到停止请求，正在结束当前步骤…')
+      try {
+        state.child.kill('SIGTERM')
+      } catch {
+        /* 进程可能已经退出 */
+      }
+      return { stopped: true, phase: state.phase }
+    },
+  }
+}
+
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {Partial<typeof DEFAULTS>} config
@@ -318,7 +499,7 @@ export function apply(ctx, config = {}) {
   const resolvePython = createPythonResolver(settings)
 
   if (settings.registerSkill) ctx.skills.register({
-    name: 'x-media-archive',
+    name: 'x-media-download',
     description:
       '把 X 账号的全部媒体（含转推原帖）枚举并下载到本地：/all 游标翻页、原推命名、' +
       '油猴记录回写、ffprobe 验收。用于「下这个账号的全部图/视频」「补上次没下完的媒体」。',
@@ -399,9 +580,8 @@ export function apply(ctx, config = {}) {
     },
   })
 
-  // ---- 设置页的数据面：只读状态 + 打开状态目录 ----
-  // 走 connection.fetch（客户端用普通 fetch 打同名路径），
-  // 这样设置页不需要任何额外权限，也不用开新端口。
+  // ---- 设置页：表单（两个必填参数）+ 后台任务 + 只读状态 ----
+  // 走 connection.fetch（客户端用普通 fetch 打同名路径），不开新端口、不要额外权限。
   if (typeof ctx.inject === 'function') {
     ctx.inject(['connection'], scope => {
       const connection = scope.connection
@@ -411,6 +591,7 @@ export function apply(ctx, config = {}) {
         'x_media_plan', 'x_media_download', 'x_media_records',
         'x_media_verify', 'x_media_inject',
       ]
+      const task = createTaskRunner({ settings, resolvePython })
 
       scope.effect(() => connection.fetch.register({
         path: STATUS_PATH,
@@ -428,10 +609,39 @@ export function apply(ctx, config = {}) {
             python,
             version: packageVersion(),
             tools: toolNames,
-            skill: true,
+            skill: Boolean(settings.registerSkill),
+            task: task.snapshot(),
+            form: task.form(),
           }))
         },
-      }), 'x-media-archive: status route')
+      }), 'x-media-download: status route')
+
+      scope.effect(() => connection.fetch.register({
+        path: RUN_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let body = {}
+          try {
+            body = JSON.parse((await request.text()) || '{}')
+          } catch {
+            return jsonResponse({ error: '请求体不是合法 JSON' }, 400)
+          }
+          try {
+            const started = task.start(body.url, body.dest)
+            return jsonResponse(started, 202)
+          } catch (error) {
+            return jsonResponse({ error: String(error?.message || error) }, 400)
+          }
+        },
+      }), 'x-media-download: run route')
+
+      scope.effect(() => connection.fetch.register({
+        path: STOP_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async () => jsonResponse(task.stop()),
+      }), 'x-media-download: stop route')
 
       scope.effect(() => connection.fetch.register({
         path: REVEAL_PATH,
@@ -446,7 +656,7 @@ export function apply(ctx, config = {}) {
           })
           return jsonResponse({ ok: true, dir })
         },
-      }), 'x-media-archive: reveal route')
+      }), 'x-media-download: reveal route')
     })
   }
 }

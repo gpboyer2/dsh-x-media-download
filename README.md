@@ -1,6 +1,6 @@
-# dsh-x-media-archive
+# dsh-x-media-download
 
-把 **X（推特）账号的全部媒体**归档到本地：按 `/all` 游标翻完整条时间线（转推落到原帖）、
+把 **X（推特）账号的全部媒体**下载到本地：按 `/all` 游标翻完整条时间线（转推落到原帖）、
 补上本人 `/media`，串行下载缺口，回写页面油猴脚本的记录表，最后用 ffprobe / sips 验收。
 
 这是把一个真实跑过的作业流程（1688 条 statuses、852 个媒体、13 个新文件、1 个源端 403）
@@ -23,7 +23,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-archive
+dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-download
 ```
 
 装完重启 Harness。仓库自带 `cordis.patch.yml` 与 `dsh.bundle` 声明，按 profile 插件流程组合即可。
@@ -31,7 +31,7 @@ dsh plugin --profile desktop add github:gpboyer2/dsh-x-media-archive
 本地开发时也可以直接链接：
 
 ```bash
-dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-archive
+dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-download
 ```
 
 ### 运行环境
@@ -51,12 +51,19 @@ dsh plugin --profile desktop add link:$HOME/Desktop/Project/dsh-x-media-archive
 
 ## 设置页
 
-装好后 **设置 → X 媒体归档** 有一张自己的卡片：运行环境（python 解释器、状态目录）、
-上次枚举（账号、帖数/媒体数、翻了几页、是否到底、记录数/失败数、更新时间）、
-以及「刷新状态」「在 Finder 中打开状态目录」两个按钮。
+**设置 → X 媒体下载** 是一张能直接用的表单，两个必填参数：
 
-数据来自 Host 侧的只读路由 `/api/x-media-archive/status`（走 `connection.fetch`，
-不开新端口、不要额外权限）；客户端只是渲染，不改任何配置。
+| 参数 | 例子 |
+|---|---|
+| 账号主页链接 | `https://x.com/xuanbaoer9178/all` |
+| 下载目录 | `/Volumes/Twitter/twitter-2026121301` |
+
+点「开始下载」后，宿主在后台串行跑三步：枚举（`/all` + 本人 `/media`）→ 串行下载缺口 →
+把记录写回 `xmd_records_v1`。页面实时显示阶段、已枚举帖数/媒体数、记录数/失败数，以及最近
+十几行日志；随时可以「停止」。两个参数会记住，下次打开自动回填。
+
+数据面是两条宿主路由（走 `connection.fetch`，不开新端口）：
+`/api/x-media-download/status`、`/api/x-media-download/run`、`/api/x-media-download/stop`。
 
 ## 五个工具
 
@@ -76,7 +83,7 @@ x_media_plan   { handle: "https://x.com/someone/all", dest: "/Volumes/Twitter/tw
 x_media_download { dest: "/Volumes/Twitter/twitter-2026121301" }
 x_media_records  { dest: "/Volumes/Twitter/twitter-2026121301" }
 x_media_verify   { dest: "/Volumes/Twitter/twitter-2026121301" }
-x_media_inject   { records: "~/.dsh/plugin-state/x-media-archive/records.json",
+x_media_inject   { records: "~/.dsh/plugin-state/x-media-download/records.json",
                    urlContains: "someone/all" }
 ```
 
@@ -87,13 +94,13 @@ python3 scripts/xma.py plan someone --dest /Volumes/Twitter/twitter-2026121301
 python3 scripts/xma.py download --dest /Volumes/Twitter/twitter-2026121301
 python3 scripts/xma.py records --dest /Volumes/Twitter/twitter-2026121301
 python3 scripts/xma.py verify --dest /Volumes/Twitter/twitter-2026121301
-python3 scripts/xma.py inject --records ~/.dsh/plugin-state/x-media-archive/records.json \
+python3 scripts/xma.py inject --records ~/.dsh/plugin-state/x-media-download/records.json \
         --url-contains someone/all
 ```
 
 ## 技能
 
-插件注册了一个运行时技能 `x-media-archive`，模型在遇到「把这个账号的媒体全下下来」时按需加载。
+插件注册了一个运行时技能 `x-media-download`，模型在遇到「把这个账号的媒体全下下来」时按需加载。
 正文就是整套作业规范与踩坑清单（[`skill/SKILL.md`](skill/SKILL.md)），包括：
 
 - 为什么必须翻 `/all`、为什么 `/with_replies` 不够、`media_tweets` 为什么对不上；
@@ -123,11 +130,11 @@ python3 scripts/xma.py inject --records ~/.dsh/plugin-state/x-media-archive/reco
 
 ```yaml
 - insert:
-    - id: x-media-archive
-      name: dsh-x-media-archive
+    - id: x-media-download
+      name: dsh-x-media-download
       config:
         python: ""                                            # 留空自动挑
-        stateDir: ~/.dsh/plugin-state/x-media-archive          # 游标 / 已枚举 / 失败清单
+        stateDir: ~/.dsh/plugin-state/x-media-download          # 游标 / 已枚举 / 失败清单
         timeoutMs: 3600000                                     # 单次 CLI 超时
         registerSkill: true                                    # 关掉后不再出现在技能列表，工具照常
 ```
@@ -159,7 +166,7 @@ cordis.patch.yml      组合包补丁
 - `inject` 依赖 macOS 的 AppleScript，且需要目标 X 标签页已登录。
 - GraphQL queryId 会随 X 发版轮换；表内是本次实测值，失效时按提示刷新。
 - `/all` 有回溯上限：更早的转推可能拿不到，`plan` 会把差距如实报出来。
-- 只归档媒体，不抓正文、不抓评论。
+- 只下载媒体，不抓正文、不抓评论。
 
 ## License
 

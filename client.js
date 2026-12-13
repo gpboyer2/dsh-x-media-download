@@ -1,38 +1,55 @@
-// dsh-x-media-archive — client half.
-// 设置 → X 媒体归档：一屏看清「装没装好、状态目录在哪、上次枚举到哪、还剩多少」。
+// dsh-x-media-download — client half.
+// 设置 → X 媒体下载：填两个必填参数（账号主页链接 + 下载目录），点一下就把整个账号的媒体拉下来。
 (function () {
   'use strict';
 
-  var PLUGIN_ID = 'dsh-x-media-archive';
-  var API = '/api/x-media-archive';
-  var BUILD = '0.2.0';
+  var PLUGIN_ID = 'dsh-x-media-download';
+  var API = '/api/x-media-download';
+  var BUILD = '0.3.0';
+
+  var PHASES = {
+    idle: { text: '空闲', tone: '' },
+    plan: { text: '枚举中', tone: 'busy' },
+    download: { text: '下载中', tone: 'busy' },
+    records: { text: '写记录', tone: 'busy' },
+    done: { text: '已完成', tone: 'on' },
+    error: { text: '失败', tone: 'err' },
+    stopped: { text: '已停止', tone: 'warn' },
+  };
 
   var CSS = [
-    '.xma-page{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#1a1a1a);}',
-    '.xma-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}',
-    '.xma-title{font-size:18px;font-weight:600;line-height:1.3;margin:0;}',
-    '.xma-sub{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);margin:4px 0 0;}',
-    '.xma-badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);white-space:nowrap;}',
-    '.xma-badge-on{color:#17803d;border-color:#9bd4b2;background:rgba(23,128,61,.08);}',
-    '.xma-badge-warn{color:#b54708;border-color:#e4b97c;background:rgba(229,137,22,.08);}',
-    '.xma-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:14px;display:flex;flex-direction:column;gap:8px;}',
-    '.xma-card-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);text-transform:none;letter-spacing:0;}',
-    '.xma-row{display:flex;align-items:baseline;gap:10px;font-size:12.5px;line-height:1.6;}',
-    '.xma-k{flex:none;width:92px;color:var(--dsw-alias-label-secondary);font-size:12px;}',
-    '.xma-v{flex:1;min-width:0;word-break:break-all;}',
-    '.xma-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:1px 6px;}',
-    '.xma-ok{color:#17803d;}',
-    '.xma-warn{color:#b54708;}',
-    '.xma-err{color:#d92d20;}',
-    '.xma-actions{display:flex;gap:7px;flex-wrap:wrap;}',
-    '.xma-btn{appearance:none;-webkit-appearance:none;height:30px;padding:0 12px;border-radius:7px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;border:1px solid transparent;white-space:nowrap;}',
-    '.xma-btn:disabled{opacity:.5;cursor:default;}',
-    '.xma-btn-primary{background:#2f7cf6;color:#fff;-webkit-text-fill-color:#fff;border-color:#2f7cf6;}',
-    '.xma-btn-ghost{background:var(--dsw-alias-bg-base);border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-primary);-webkit-text-fill-color:var(--dsw-alias-label-primary);}',
-    '.xma-status{font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-secondary);min-height:17px;}',
-    '.xma-list{margin:0;padding-left:16px;font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-primary);}',
-    '.xma-list code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;}',
-    '.xma-hint{font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary);}',
+    '.xmd-page{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#1a1a1a);}',
+    '.xmd-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}',
+    '.xmd-title{font-size:18px;font-weight:600;line-height:1.3;margin:0;}',
+    '.xmd-sub{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);margin:4px 0 0;}',
+    '.xmd-badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);white-space:nowrap;}',
+    '.xmd-badge-on{color:#17803d;border-color:#9bd4b2;background:rgba(23,128,61,.08);}',
+    '.xmd-badge-busy{color:#1f5fbf;border-color:#9dc3fa;background:rgba(47,124,246,.10);}',
+    '.xmd-badge-warn{color:#b54708;border-color:#e4b97c;background:rgba(229,137,22,.08);}',
+    '.xmd-badge-err{color:#d92d20;border-color:#f0a9a2;background:rgba(217,45,32,.08);}',
+    '.xmd-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:14px;display:flex;flex-direction:column;gap:12px;}',
+    '.xmd-field{display:flex;flex-direction:column;gap:5px;}',
+    '.xmd-label{font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;}',
+    '.xmd-req{color:#d92d20;font-weight:400;}',
+    '.xmd-hint{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);font-weight:400;}',
+    '.xmd-input{width:100%;box-sizing:border-box;height:34px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:12.5px;padding:0 10px;outline:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}',
+    '.xmd-input:focus{border-color:var(--dsw-alias-brand-primary,#2f7cf6);}',
+    '.xmd-input-bad{border-color:#e06a60;}',
+    '.xmd-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center;}',
+    '.xmd-btn{appearance:none;-webkit-appearance:none;height:32px;padding:0 14px;border-radius:7px;font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;border:1px solid transparent;white-space:nowrap;}',
+    '.xmd-btn:disabled{opacity:.5;cursor:default;}',
+    '.xmd-btn-primary{background:#2f7cf6;color:#fff;-webkit-text-fill-color:#fff;border-color:#2f7cf6;}',
+    '.xmd-btn-danger{background:var(--dsw-alias-bg-base);border-color:#e06a60;color:#d92d20;-webkit-text-fill-color:#d92d20;}',
+    '.xmd-btn-ghost{background:var(--dsw-alias-bg-base);border-color:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-primary);-webkit-text-fill-color:var(--dsw-alias-label-primary);}',
+    '.xmd-error{font-size:11.5px;line-height:1.5;color:#d92d20;}',
+    '.xmd-status{font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-secondary);min-height:17px;}',
+    '.xmd-rows{display:flex;flex-direction:column;gap:5px;}',
+    '.xmd-row{display:flex;align-items:baseline;gap:10px;font-size:12.5px;line-height:1.6;}',
+    '.xmd-k{flex:none;width:84px;color:var(--dsw-alias-label-secondary);font-size:12px;}',
+    '.xmd-v{flex:1;min-width:0;word-break:break-all;}',
+    '.xmd-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:1px 6px;}',
+    '.xmd-pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:8px;background:var(--dsw-alias-bg-base);margin:0;color:var(--dsw-alias-label-secondary);}',
+    '.xmd-foot{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:11px;color:var(--dsw-alias-label-secondary);}',
   ].join('\n');
 
   async function api(path, options) {
@@ -51,7 +68,7 @@
   }
 
   function formatTime(ms) {
-    if (!ms) return '从未';
+    if (!ms) return '—';
     var d = new Date(ms);
     return d.toLocaleString('zh-CN', {
       hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -62,139 +79,167 @@
     var h = React.createElement;
     var useState = React.useState;
     var useEffect = React.useEffect;
+    var useRef = React.useRef;
 
     function Row(props) {
-      return h('div', { className: 'xma-row' },
-        h('span', { className: 'xma-k' }, props.k),
-        h('span', { className: 'xma-v' + (props.tone ? ' xma-' + props.tone : '') },
-          props.children != null ? props.children : '—')
+      return h('div', { className: 'xmd-row' },
+        h('span', { className: 'xmd-k' }, props.k),
+        h('span', { className: 'xmd-v' }, props.children != null ? props.children : '—')
       );
     }
 
     function Page() {
       var dataState = useState(null);
       var data = dataState[0], setData = dataState[1];
-      var busyState = useState('');
-      var busy = busyState[0], setBusy = busyState[1];
-      var statusState = useState('');
-      var status = statusState[0], setStatus = statusState[1];
+      var urlState = useState('');
+      var url = urlState[0], setUrl = urlState[1];
+      var destState = useState('');
+      var dest = destState[0], setDest = destState[1];
       var errorState = useState('');
       var error = errorState[0], setError = errorState[1];
+      var busyState = useState('');
+      var busy = busyState[0], setBusy = busyState[1];
+      var noteState = useState('');
+      var note = noteState[0], setNote = noteState[1];
+      var timer = useRef(null);
+
+      function applyData(d) {
+        setData(d);
+        var form = d.form || {};
+        setUrl(function (prev) { return prev || form.url || ''; });
+        setDest(function (prev) { return prev || form.dest || ''; });
+      }
 
       function load() {
-        setBusy('load');
-        setError('');
         return api('/status')
-          .then(function (d) { setData(d); })
+          .then(applyData)
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); });
+      }
+
+      useEffect(function () {
+        load();
+        return function () { if (timer.current) clearInterval(timer.current); };
+      }, []);
+
+      var phase = (data && data.task && data.task.phase) || 'idle';
+      var running = phase === 'plan' || phase === 'download' || phase === 'records';
+
+      useEffect(function () {
+        if (timer.current) { clearInterval(timer.current); timer.current = null; }
+        if (!running) return undefined;
+        timer.current = setInterval(function () {
+          api('/status').then(applyData).catch(function () {});
+        }, 2000);
+        return function () { if (timer.current) clearInterval(timer.current); };
+      }, [running]);
+
+      function start() {
+        setError('');
+        setNote('');
+        if (!url.trim()) { setError('账号主页链接必填'); return; }
+        if (!dest.trim()) { setError('下载目录必填'); return; }
+        setBusy('start');
+        api('/run', { method: 'POST', body: { url: url.trim(), dest: dest.trim() } })
+          .then(function () { setNote('已开始：先枚举，再下载，最后写记录'); return load(); })
           .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
           .finally(function () { setBusy(''); });
       }
 
-      useEffect(function () { load(); }, []);
-
-      function reveal() {
-        setBusy('reveal');
-        setStatus('');
-        return api('/reveal', { method: 'POST', body: {} })
-          .then(function () { setStatus('已在 Finder 中打开状态目录'); })
-          .catch(function (e) { setStatus('打开失败：' + (e && e.message ? e.message : String(e))); })
+      function stop() {
+        setBusy('stop');
+        api('/stop', { method: 'POST', body: {} })
+          .then(function (r) { setNote(r && r.stopped ? '已请求停止' : '当前没有在跑的任务'); return load(); })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
           .finally(function () { setBusy(''); });
       }
 
-      if (!data && !error) {
-        return h('div', { className: 'xma-page' },
-          h('div', { className: 'xma-head' },
-            h('div', null,
-              h('h2', { className: 'xma-title' }, 'X 媒体归档'),
-              h('p', { className: 'xma-sub' }, '正在读取插件状态…')
-            )
-          )
-        );
+      function reveal() {
+        setBusy('reveal');
+        api('/reveal', { method: 'POST', body: {} })
+          .then(function () { setNote('已在 Finder 中打开'); })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
+          .finally(function () { setBusy(''); });
       }
 
-      if (error && !data) {
-        return h('div', { className: 'xma-page' },
-          h('div', { className: 'xma-head' },
-            h('div', null,
-              h('h2', { className: 'xma-title' }, 'X 媒体归档'),
-              h('p', { className: 'xma-sub xma-err' }, '读取失败：' + error)
-            )
-          ),
-          h('div', { className: 'xma-actions' },
-            h('button', {
-              type: 'button', className: 'xma-btn xma-btn-ghost',
-              disabled: busy === 'load', onClick: load,
-            }, '重试')
-          )
-        );
-      }
+      var meta = PHASES[phase] || PHASES.idle;
+      var task = (data && data.task) || {};
+      var summary = (data && data.summary) || {};
 
-      var summary = data.summary || {};
-      var ready = data.tools && data.tools.length >= 5;
-      return h('div', { className: 'xma-page' },
-        h('div', { className: 'xma-head' },
+      return h('div', { className: 'xmd-page' },
+        h('div', { className: 'xmd-head' },
           h('div', null,
-            h('h2', { className: 'xma-title' }, 'X 媒体归档'),
-            h('p', { className: 'xma-sub' },
-              '把一个 X 账号的全部媒体枚举、下载、回写油猴记录并验收。v' + (data.version || BUILD) +
-              ' · 技能 ' + (data.skill ? '已注册' : '缺失') + ' · 工具 ' + ((data.tools || []).length) + '/5')
+            h('h2', { className: 'xmd-title' }, 'X 媒体下载'),
+            h('p', { className: 'xmd-sub' },
+              '填账号主页链接和下载目录，剩下的交给它：枚举 /all（转推取原帖）→ 串行下载 → 写回页面 ✓ 记录。')
           ),
-          h('span', { className: 'xma-badge ' + (ready ? 'xma-badge-on' : 'xma-badge-warn') },
-            ready ? '就绪' : '未就绪')
+          h('span', { className: 'xmd-badge' + (meta.tone ? ' xmd-badge-' + meta.tone : '') }, meta.text)
         ),
 
-        h('div', { className: 'xma-card' },
-          h('div', { className: 'xma-card-title' }, '运行环境'),
-          h(Row, { k: 'Python' },
-            data.python
-              ? h('span', null, h('span', { className: 'xma-code' }, data.python), '（已装 yt-dlp）')
-              : h('span', { className: 'xma-warn' }, '没找到带 yt-dlp 的 python3，读不到 Chrome 登录态')
+        h('div', { className: 'xmd-card' },
+          h('div', { className: 'xmd-field' },
+            h('label', { className: 'xmd-label' }, '账号主页链接', h('span', { className: 'xmd-req' }, '必填')),
+            h('input', {
+              className: 'xmd-input' + (error && !url.trim() ? ' xmd-input-bad' : ''),
+              value: url,
+              placeholder: 'https://x.com/xuanbaoer9178/all',
+              spellCheck: false,
+              onChange: function (e) { setUrl(e.target.value); },
+            }),
+            h('span', { className: 'xmd-hint' }, '带 /all 的主页；只写账号名也行')
           ),
-          h(Row, { k: '状态目录' }, h('span', { className: 'xma-code' }, data.stateDir || '—')),
-          h(Row, { k: '工具' },
-            (data.tools || []).length
-              ? h('span', null, (data.tools || []).join('、'))
-              : h('span', { className: 'xma-warn' }, '未注册')
-          )
-        ),
-
-        h('div', { className: 'xma-card' },
-          h('div', { className: 'xma-card-title' }, '上次枚举'),
-          h(Row, { k: '账号' }, summary.handle ? '@' + summary.handle : '还没跑过 plan'),
-          h(Row, { k: '帖 / 媒体' },
-            summary.tweets != null ? (summary.tweets + ' 帖 · ' + (summary.media || 0) + ' 个媒体') : '—'),
-          h(Row, { k: '翻页' },
-            summary.pages != null ? (summary.pages + ' 页' + (summary.done ? '（已到底）' : '（未到底）')) : '—'),
-          h(Row, { k: '记录 / 失败' },
-            (summary.records != null ? summary.records + ' 条记录' : '—') + ' · ' +
-            (summary.failures != null ? summary.failures + ' 个失败' : '—'),
-            { tone: summary.failures ? 'warn' : null }),
-          h(Row, { k: '更新时间' }, formatTime(summary.updatedAt))
-        ),
-
-        h('div', { className: 'xma-card' },
-          h('div', { className: 'xma-card-title' }, '怎么用'),
-          h('ul', { className: 'xma-list' },
-            h('li', null, '直接说「把这个账号的媒体全下下来」，或给一条 ', h('code', null, 'https://x.com/<账号>/all')),
-            h('li', null, '模型会先 ', h('code', null, 'x_media_plan'), ' 报账（帖数/媒体数/缺口/空间），你点头后再下'),
-            h('li', null, '下完用 ', h('code', null, 'x_media_records'), ' + ', h('code', null, 'x_media_inject'), ' 把 ✓ 写回页面'),
-            h('li', null, '状态、游标、失败清单都只写在上面的状态目录里，不会落 /tmp')
+          h('div', { className: 'xmd-field' },
+            h('label', { className: 'xmd-label' }, '下载目录', h('span', { className: 'xmd-req' }, '必填')),
+            h('input', {
+              className: 'xmd-input' + (error && !dest.trim() ? ' xmd-input-bad' : ''),
+              value: dest,
+              placeholder: '/Volumes/Twitter/twitter-2026121301',
+              spellCheck: false,
+              onChange: function (e) { setDest(e.target.value); },
+            }),
+            h('span', { className: 'xmd-hint' }, '绝对路径；外置盘请写挂载后的路径')
           ),
-          h('div', { className: 'xma-hint' },
-            '注入记录需要那个 X 标签页在前台且已登录；下载目标目录每次由你指定，不默认。')
+          h('div', { className: 'xmd-actions' },
+            h('button', {
+              type: 'button', className: 'xmd-btn xmd-btn-primary',
+              disabled: running || busy === 'start', onClick: start,
+            }, running ? '正在跑…' : (phase === 'done' ? '再跑一次' : '开始下载')),
+            h('button', {
+              type: 'button', className: 'xmd-btn xmd-btn-danger',
+              disabled: !running || busy === 'stop', onClick: stop,
+            }, '停止')
+          ),
+          error ? h('div', { className: 'xmd-error' }, error) : null,
+          note ? h('div', { className: 'xmd-status' }, note) : null
         ),
 
-        h('div', { className: 'xma-actions' },
+        h('div', { className: 'xmd-card' },
+          h('div', { className: 'xmd-rows' },
+            h(Row, { k: '账号' }, task.handle ? '@' + task.handle : (summary.handle ? '@' + summary.handle : '还没跑过')),
+            h(Row, { k: '下载目录' }, task.dest ? h('span', { className: 'xmd-code' }, task.dest) : '—'),
+            h(Row, { k: '已枚举' },
+              (summary.tweets != null ? summary.tweets + ' 帖 · ' : '') +
+              (summary.media != null ? summary.media + ' 个媒体' : '—')),
+            h(Row, { k: '记录 / 失败' },
+              (summary.records != null ? summary.records + ' 条记录' : '—') + ' · ' +
+              (summary.failures != null ? summary.failures + ' 个失败' : '—')),
+            h(Row, { k: '更新时间' }, formatTime(summary.updatedAt))
+          ),
+          task.log && task.log.length
+            ? h('pre', { className: 'xmd-pre' }, task.log.slice(-14).join('\n'))
+            : null,
+          task.error ? h('div', { className: 'xmd-error' }, task.error) : null
+        ),
+
+        h('div', { className: 'xmd-foot' },
+          h('span', null, '状态目录 '),
+          h('span', { className: 'xmd-code' }, (data && data.stateDir) || '—'),
           h('button', {
-            type: 'button', className: 'xma-btn xma-btn-primary',
-            disabled: busy === 'load', onClick: load,
-          }, busy === 'load' ? '刷新中…' : '刷新状态'),
-          h('button', {
-            type: 'button', className: 'xma-btn xma-btn-ghost',
+            type: 'button', className: 'xmd-btn xmd-btn-ghost',
             disabled: busy === 'reveal', onClick: reveal,
-          }, '在 Finder 中打开状态目录')
-        ),
-        status ? h('div', { className: 'xma-status' }, status) : null
+          }, '打开'),
+          h('span', null, '· Python '),
+          h('span', null, (data && data.python) || '未找到带 yt-dlp 的解释器')
+        )
       );
     }
 
@@ -202,7 +247,7 @@
   }
 
   if (typeof globalThis !== 'undefined') {
-    globalThis.__X_MEDIA_ARCHIVE_INTERNALS__ = { createComponents: createComponents, BUILD: BUILD };
+    globalThis.__X_MEDIA_DOWNLOAD_INTERNALS__ = { createComponents: createComponents, BUILD: BUILD };
   }
 
   if (typeof window !== 'undefined' && window.__ModuleLoader__ && typeof window.__ModuleLoader__.load === 'function') {
@@ -221,14 +266,14 @@
               style.textContent = CSS;
               document.head.appendChild(style);
               return function () { if (style.parentNode) style.parentNode.removeChild(style); };
-            }, 'x-media-archive: stylesheet');
+            }, 'x-media-download: stylesheet');
 
             ctx.slots.inject('settings.section', function () {
               return ctx.slots.register({
                 name: 'settings.section',
-                id: 'x-media-archive',
+                id: 'x-media-download',
                 order: 21,
-                label: function () { return 'X 媒体归档'; },
+                label: function () { return 'X 媒体下载'; },
               }, components.Page);
             });
           },
