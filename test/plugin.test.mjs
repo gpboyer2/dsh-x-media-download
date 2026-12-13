@@ -326,13 +326,49 @@ test('task runner walks plan → download → records and records the log', asyn
   runner.start('https://x.com/someone/all', path.join(dir, 'out'))
   await new Promise(resolve => setTimeout(resolve, 80))
   const snap = runner.snapshot()
-  assert.deepEqual(calls, ['plan', 'download', 'records', 'inject'])
+  assert.deepEqual(calls, ['plan', 'dedupe', 'download', 'records', 'inject'])
   assert.equal(snap.phase, 'done')
   assert.equal(snap.handle, 'someone')
   assert.ok(snap.log.some(line => line.includes('running plan')))
-  assert.deepEqual(runner.form(), { url: 'https://x.com/someone/all', dest: path.join(dir, 'out') })
+  assert.deepEqual(runner.form(), { url: 'https://x.com/someone/all', dest: path.join(dir, 'out'), dedupe: true })
   const again = runner.start('someone', path.join(dir, 'out2'))
   assert.equal(again.started, true)
   await new Promise(resolve => setTimeout(resolve, 80))
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('python folds byte-identical files and keeps a record alias', { skip: !python() && 'no python3' }, () => {
+  const py = python()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-dedupe-'))
+  const same = Buffer.from('identical-bytes-for-dedupe-test')
+  fs.writeFileSync(path.join(dir, '@a_111111111111111111_1.jpg'), same)
+  fs.writeFileSync(path.join(dir, '@a_222222222222222222_1.jpg'), same)
+  fs.writeFileSync(path.join(dir, '@a_333333333333333333_1.jpg'), Buffer.from('different'))
+
+  const script = [
+    'import importlib.util, json, sys',
+    `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
+    'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+    'groups = m.find_content_duplicates(sys.argv[1])',
+    'print(json.dumps([[g[0], g[1]] for g in groups]))',
+  ].join('\n')
+  const groups = JSON.parse(execFileSync(py, ['-c', script, dir], { encoding: 'utf8' }))
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0][1].length, 1)
+
+  const applyScript = [
+    'import importlib.util, sys',
+    `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
+    'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+    'm.main(["dedupe", "--dest", sys.argv[1], "--state", sys.argv[2], "--apply"])',
+  ].join('\n')
+  const state = path.join(dir, 'state')
+  fs.mkdirSync(state, { recursive: true })
+  execFileSync(py, ['-c', applyScript, dir, state], { encoding: 'utf8' })
+  const left = fs.readdirSync(dir).filter(f => f.startsWith('@'))
+  assert.equal(left.length, 2)
+  const map = JSON.parse(fs.readFileSync(path.join(state, 'dedupe.json'), 'utf8'))
+  assert.equal(Object.keys(map).length, 1)
+  assert.ok(left.includes(map[Object.keys(map)[0]].name))
   fs.rmSync(dir, { recursive: true, force: true })
 })

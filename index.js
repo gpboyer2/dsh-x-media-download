@@ -47,6 +47,8 @@ export const DEFAULTS = {
   timeoutMs: 3_600_000,
   /** 是否把作业规范注册成运行时技能（关掉后模型仍可用工具，但不再出现在技能列表）。 */
   registerSkill: true,
+  /** 相同内容的图片只保留一份（同一张图被多条推文发过时）。 */
+  dedupeContent: true,
 }
 
 const PLAN_SCHEMA = {
@@ -356,7 +358,7 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
   const dir = () => expandHome(settings.stateDir)
   const uiFile = () => path.join(dir(), 'ui.json')
   const state = {
-    phase: 'idle', url: '', dest: '', handle: '', accountDir: '',
+    phase: 'idle', url: '', dest: '', handle: '', accountDir: '', dedupe: true,
     startedAt: null, finishedAt: null, exitCode: null, error: '',
     lines: [], child: null, stopped: false,
   }
@@ -369,7 +371,11 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
 
   function form() {
     const saved = loadJson(uiFile()) || {}
-    return { url: saved.url || state.url || '', dest: saved.dest || state.dest || '' }
+    return {
+      url: saved.url || state.url || '',
+      dest: saved.dest || state.dest || '',
+      dedupe: saved.dedupe === undefined ? settings.dedupeContent !== false : Boolean(saved.dedupe),
+    }
   }
 
   function snapshot() {
@@ -432,12 +438,18 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
       const accountDir = state.accountDir
       const steps = [
         ['plan', ['plan', state.handle, '--dest', dest, '--state', accountDir]],
-        ['download', ['download', '--dest', dest, '--state', accountDir]],
-        ['records', ['records', '--dest', dest, '--out', path.join(accountDir, 'records.json')]],
-        // 最后一步把记录写进已打开的 X 标签页；没开标签页就跳过，不算失败
-        ['inject', ['inject', '--records', path.join(accountDir, 'records.json'),
-                    '--url-contains', `/${state.handle}/`, '--allow-missing']],
       ]
+      if (state.dedupe) {
+        // 先合并目录里已有的相同图片，再下载，避免边下边判重
+        steps.push(['dedupe', ['dedupe', '--dest', dest, '--state', accountDir, '--apply']])
+      }
+      steps.push(['download', ['download', '--dest', dest, '--state', accountDir]
+        .concat(state.dedupe ? ['--dedupe-content'] : [])])
+      steps.push(['records', ['records', '--dest', dest, '--state', accountDir,
+        '--out', path.join(accountDir, 'records.json')]])
+      // 最后一步把记录写进已打开的 X 标签页；没开标签页就跳过，不算失败
+      steps.push(['inject', ['inject', '--records', path.join(accountDir, 'records.json'),
+        '--url-contains', `/${state.handle}/`, '--allow-missing']])
       for (const [phase, argv] of steps) {
         if (state.stopped) break
         const code = await runStep(phase, argv, python)
@@ -465,9 +477,10 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
   return {
     form,
     snapshot,
-    start(url, dest) {
+    start(url, dest, options = {}) {
       if (state.child) throw new Error('已经有一个任务在跑，先等它结束或点停止')
       const input = validateRunInput(url, dest)
+      state.dedupe = options.dedupe === undefined ? settings.dedupeContent !== false : Boolean(options.dedupe)
       state.phase = 'plan'
       state.url = input.url
       state.dest = input.dest
@@ -481,9 +494,9 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
       state.lines = []
       fs.mkdirSync(dir(), { recursive: true })
       fs.mkdirSync(state.accountDir, { recursive: true })
-      saveJson(uiFile(), { url: input.url, dest: input.dest })
+      saveJson(uiFile(), { url: input.url, dest: input.dest, dedupe: state.dedupe })
       run(input.url, input.dest)
-      return { started: true, handle: input.handle, dest: input.dest }
+      return { started: true, handle: input.handle, dest: input.dest, dedupe: state.dedupe }
     },
     async inject(handle) {
       const target = String(handle || state.handle || '').trim()
@@ -652,7 +665,7 @@ export function apply(ctx, config = {}) {
             return jsonResponse({ error: '请求体不是合法 JSON' }, 400)
           }
           try {
-            const started = task.start(body.url, body.dest)
+            const started = task.start(body.url, body.dest, { dedupe: body.dedupe })
             return jsonResponse(started, 202)
           } catch (error) {
             return jsonResponse({ error: String(error?.message || error) }, 400)

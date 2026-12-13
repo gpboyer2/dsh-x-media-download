@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import random
@@ -827,6 +828,23 @@ def existing_pairs(dest: str):
     return pairs
 
 
+def _find_same_content(dest: str, path: str):
+    """Return an existing identical file (different name) or None."""
+    size = os.path.getsize(path)
+    digest = _md5(path)
+    for fn in os.listdir(dest):
+        if fn.startswith("._") or fn.endswith(".part") or not NAME_RE.match(fn):
+            continue
+        other = os.path.join(dest, fn)
+        if os.path.abspath(other) == os.path.abspath(path):
+            continue
+        if os.path.getsize(other) != size:
+            continue
+        if _md5(other) == digest:
+            return fn
+    return None
+
+
 def cmd_download(args) -> int:
     rows = read_tweets(args.state)
     if not rows:
@@ -863,6 +881,18 @@ def cmd_download(args) -> int:
             attempt += 1
             try:
                 written = download_one(m["url"], path)
+                if args.dedupe_content:
+                    same = _find_same_content(args.dest, path)
+                    if same:
+                        os.remove(path)
+                        mapping = load_dedupe(args.state)
+                        mapping[rec["tweet_id"]] = {"name": same,
+                                                    "bytes": os.path.getsize(os.path.join(args.dest, same))}
+                        save_dedupe(args.state, mapping)
+                        state["deduped"] = state.get("deduped", 0) + 1
+                        save_json(os.path.join(args.state, "download.json"), state)
+                        log(f"[{n}/{len(jobs)}] same as {same} — folded")
+                        break
                 state["files"] += 1
                 state["bytes"] += written
                 since_rest += 1
@@ -913,6 +943,82 @@ def cmd_download(args) -> int:
     return 0
 
 
+
+# --------------------------------------------------------------------------
+# content dedupe
+# --------------------------------------------------------------------------
+# The same picture gets posted again and again under different tweets (different
+# media ids, identical bytes). One file per tweet is the naming rule, but the
+# user does not want eight copies of one photo: keep the earliest file and let
+# the later tweets point at it through dedupe.json.
+def _md5(path: str, chunk: int = 1 << 20) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        while True:
+            block = fh.read(chunk)
+            if not block:
+                break
+            h.update(block)
+    return h.hexdigest()
+
+
+def _dedupe_file(state_dir: str) -> str:
+    return os.path.join(state_dir, "dedupe.json")
+
+
+def load_dedupe(state_dir: str) -> dict:
+    return load_json(_dedupe_file(state_dir), {}) or {}
+
+
+def save_dedupe(state_dir: str, mapping: dict) -> None:
+    save_json(_dedupe_file(state_dir), mapping)
+
+
+def find_content_duplicates(dest: str):
+    """Group files by (size, md5). Returns [(keep, [extra...])] with keep = oldest."""
+    by_size = {}
+    for fn in os.listdir(dest):
+        if fn.startswith("._") or fn.endswith(".part") or not NAME_RE.match(fn):
+            continue
+        by_size.setdefault(os.path.getsize(os.path.join(dest, fn)), []).append(fn)
+    groups = []
+    for size, names in by_size.items():
+        if len(names) < 2:
+            continue
+        by_hash = {}
+        for fn in names:
+            by_hash.setdefault(_md5(os.path.join(dest, fn)), []).append(fn)
+        for names2 in by_hash.values():
+            if len(names2) < 2:
+                continue
+            names2.sort(key=lambda f: os.stat(os.path.join(dest, f)).st_mtime)
+            groups.append((names2[0], names2[1:]))
+    return groups
+
+
+def cmd_dedupe(args) -> int:
+    dest = args.dest
+    groups = find_content_duplicates(dest)
+    mapping = load_dedupe(args.state)
+    removed, saved = 0, 0
+    for keep, extras in groups:
+        for fn in extras:
+            m = NAME_RE.match(fn)
+            path = os.path.join(dest, fn)
+            size = os.path.getsize(path)
+            if args.apply:
+                os.remove(path)
+                removed += 1
+                saved += size
+            mapping[m.group(2)] = {"name": keep, "bytes": os.path.getsize(os.path.join(dest, keep))}
+    if args.apply:
+        save_dedupe(args.state, mapping)
+    print(json.dumps({"groups": len(groups), "extra": sum(len(e) for _k, e in groups),
+                      "removed": removed, "saved_mb": round(saved / 1e6, 2),
+                      "apply": bool(args.apply)}, ensure_ascii=False))
+    return 0
+
+
 # --------------------------------------------------------------------------
 # records / verify / inject
 # --------------------------------------------------------------------------
@@ -943,6 +1049,19 @@ def build_records(dest: str):
 
 def cmd_records(args) -> int:
     records = build_records(args.dest)
+    # tweets whose file was folded into an identical one keep a record that
+    # points at the surviving file, so the page still shows ✓
+    aliases = load_dedupe(args.state)
+    for tweet_id, ref in aliases.items():
+        if tweet_id in records or not ref.get("name"):
+            continue
+        if not os.path.exists(os.path.join(args.dest, ref["name"])):
+            continue
+        records[tweet_id] = {
+            "tweetId": tweet_id, "handle": ref["name"].split("_")[0].lstrip("@"),
+            "kind": "post", "files": [{"name": ref["name"], "bytes": ref.get("bytes") or 0}],
+            "savedAt": None, "source": "browser", "aliasOf": ref["name"],
+        }
     out = os.path.expanduser(args.out)
     save_json(out, records)
     print(json.dumps({"records": len(records),
@@ -1127,12 +1246,20 @@ def build_parser():
     dl.add_argument("--retries", type=int, default=3)
     dl.add_argument("--rest-every", type=int, default=40)
     dl.add_argument("--min-free-gb", type=float, default=15.0)
+    dl.add_argument("--dedupe-content", action="store_true",
+                    help="相同内容的图片只保留一份，后来的推文指向已有文件")
     dl.set_defaults(func=cmd_download)
 
     rec = sub.add_parser("records", help="rebuild xmd_records_v1 from the files on disk")
     rec.add_argument("--dest", required=True)
     rec.add_argument("--out", default="~/.dsh/plugin-state/x-media-archive/records.json")
     rec.set_defaults(func=cmd_records)
+
+    dd = sub.add_parser("dedupe", help="fold byte-identical files into the earliest copy")
+    dd.add_argument("--dest", required=True)
+    dd.add_argument("--state", default="~/.dsh/plugin-state/x-media-download")
+    dd.add_argument("--apply", action="store_true", help="真的删（默认只报告）")
+    dd.set_defaults(func=cmd_dedupe)
 
     ver = sub.add_parser("verify", help="spot-check downloaded media")
     ver.add_argument("--dest", required=True)

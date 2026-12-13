@@ -49,6 +49,8 @@
     '.xmd-v{flex:1;min-width:0;word-break:break-all;}',
     '.xmd-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:1px 6px;}',
     '.xmd-pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:8px;background:var(--dsw-alias-bg-base);margin:0;color:var(--dsw-alias-label-secondary);}',
+    '.xmd-check{display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer;}',
+    '.xmd-check input{width:14px;height:14px;margin:0;accent-color:#2f7cf6;cursor:pointer;}',
     '.xmd-foot{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:11px;color:var(--dsw-alias-label-secondary);}',
   ].join('\n');
 
@@ -101,6 +103,8 @@
       var busy = busyState[0], setBusy = busyState[1];
       var noteState = useState('');
       var note = noteState[0], setNote = noteState[1];
+      var dedupeState = useState(true);
+      var dedupe = dedupeState[0], setDedupe = dedupeState[1];
       var timer = useRef(null);
 
       function applyData(d) {
@@ -108,6 +112,7 @@
         var form = d.form || {};
         setUrl(function (prev) { return prev || form.url || ''; });
         setDest(function (prev) { return prev || form.dest || ''; });
+        if (form.dedupe !== undefined) setDedupe(Boolean(form.dedupe));
       }
 
       function load() {
@@ -139,7 +144,7 @@
         if (!url.trim()) { setError('账号主页链接必填'); return; }
         if (!dest.trim()) { setError('下载目录必填'); return; }
         setBusy('start');
-        api('/run', { method: 'POST', body: { url: url.trim(), dest: dest.trim() } })
+        api('/run', { method: 'POST', body: { url: url.trim(), dest: dest.trim(), dedupe: dedupe } })
           .then(function () { setNote('已开始：先枚举，再下载，最后写记录'); return load(); })
           .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
           .finally(function () { setBusy(''); });
@@ -214,6 +219,13 @@
               onChange: function (e) { setDest(e.target.value); },
             }),
             h('span', { className: 'xmd-hint' }, '绝对路径；外置盘请写挂载后的路径')
+          ),
+          h('label', { className: 'xmd-check' },
+            h('input', {
+              type: 'checkbox', checked: dedupe,
+              onChange: function (e) { setDedupe(e.target.checked); },
+            }),
+            '相同图片只保留一份（按内容去重，后来的推文指向已有文件）'
           ),
           h('div', { className: 'xmd-actions' },
             h('button', {
