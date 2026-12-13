@@ -332,7 +332,7 @@ test('task runner walks plan → download → records and records the log', asyn
   runner.start('https://x.com/someone/all', path.join(dir, 'out'))
   await new Promise(resolve => setTimeout(resolve, 80))
   const snap = runner.snapshot()
-  assert.deepEqual(calls, ['plan', 'dedupe', 'download', 'records', 'inject'])
+  assert.deepEqual(calls, ['plan', 'harvest', 'dedupe', 'download', 'records', 'inject'])
   assert.equal(snap.phase, 'done')
   assert.equal(snap.handle, 'someone')
   assert.ok(snap.log.some(line => line.includes('running plan')))

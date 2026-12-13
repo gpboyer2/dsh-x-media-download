@@ -40,7 +40,9 @@ def _cookies_via_helper(browser: str, profile: str | None):
             f"  {sys.executable} -m pip install -U yt-dlp\n"
             "or pass --cookies-file with a Netscape cookies.txt export."
         )
-    proc = subprocess.run([helper, os.path.abspath(__file__), "--emit-cookies", browser, profile or ""],
+    # 重新跑的是 CLI 入口，不是这个模块：net.py 用的是相对导入，单独执行会失败
+    cli = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "xma.py")
+    proc = subprocess.run([helper, cli, "--emit-cookies", browser, profile or ""],
                           capture_output=True, text=True)
     if proc.returncode != 0:
         raise XmaError("cookie helper failed: " + (proc.stderr or proc.stdout).strip()[-400:])

@@ -321,6 +321,80 @@ def plan_summary(state_dir: str, dest: str, scan_dirs, free_path=None) -> dict:
     }
 
 
+
+
+# --------------------------------------------------------------------------
+# harvest: 用已打开页面上的帖子补齐枚举漏掉的那部分
+# --------------------------------------------------------------------------
+# X 的 UserTweets 对「转推型」账号经常只回一小段（还会带 TimelineClearCache），
+# 页面上却有更多帖子。这里直接读页面上的 article 状态 id，再逐条用
+# TweetResultByRestId 取媒体，补进 tweets.jsonl。
+PAGE_IDS_JS = """(function(){var out=[];var seen={};
+document.querySelectorAll('article').forEach(function(a){
+  var ls=a.querySelectorAll('a[href*="/status/"]');
+  for(var i=0;i<ls.length;i++){var m=(ls[i].getAttribute('href')||'').match(/status\\/(\\d+)/);
+    if(m){if(!seen[m[1]]){seen[m[1]]=1;out.push(m[1])}break}}
+});
+return JSON.stringify(out)})()"""
+
+
+def harvest_from_tab(state_dir: str, dest: str, url_contains: str, auth, pace=(1.0, 2.0)) -> int:
+    target = _osascript(FIND_TAB.replace("{needle}", url_contains))
+    if not target:
+        target = _osascript(FIND_TAB.replace("{needle}", "x.com"))
+    if not target:
+        return -1
+    window, tab = target.split(",")
+    esc = PAGE_IDS_JS.replace("\\", "\\\\").replace('"', '\\"')
+    raw = _osascript(f'tell application id "com.google.Chrome" to tell window {window} '
+                     f'to execute tab {tab} javascript "{esc}"')
+    try:
+        ids = json.loads(raw or "[]")
+    except ValueError:
+        ids = []
+    if not ids:
+        return 0
+    seen = {r["tweet_id"] for r in read_tweets(state_dir)}
+    added = []
+    for tid in ids:
+        if tid in seen:
+            continue
+        try:
+            data = gql("TweetResultByRestId", {
+                "tweetId": tid, "withCommunity": False,
+                "includePromotedContent": False, "withVoice": False}, auth)
+            rec = tweet_record(data["data"]["tweetResult"]["result"])
+        except Exception as exc:  # 单条失败不影响整轮
+            log(f"harvest skip {tid}: {exc}")
+            continue
+        if not rec:
+            continue
+        seen.add(rec["tweet_id"])
+        rec["harvested"] = True
+        added.append(rec)
+        time.sleep(random.uniform(*pace))
+    if added:
+        append_tweets(state_dir, added)
+        st = load_state(state_dir)
+        st["tweets"] = len(seen)
+        st["media"] = st.get("media", 0) + sum(len(r["media"]) for r in added)
+        save_json(state_paths(state_dir)["state"], st)
+    log(f"harvest: page_ids={len(ids)} new={len(added)}")
+    return len(added)
+
+
+def cmd_harvest(args) -> int:
+    auth = resolve_auth(args)
+    added = harvest_from_tab(args.state, args.dest, args.url_contains, auth)
+    if added < 0:
+        if args.allow_missing:
+            print(json.dumps({"added": 0, "reason": "no-tab"}, ensure_ascii=False))
+            return 0
+        raise XmaError("没有找到已打开的 X 标签页；先打开该账号主页，或用 --allow-missing 跳过")
+    print(json.dumps({"added": added}, ensure_ascii=False))
+    return 0
+
+
 def cmd_plan(args) -> int:
     handle = parse_target(args.handle)
     auth = resolve_auth(args)
@@ -741,6 +815,14 @@ def build_parser():
     rec.add_argument("--out", default="~/.dsh/plugin-state/x-media-download/records.json")
     rec.add_argument("--state", default="~/.dsh/plugin-state/x-media-download")
     rec.set_defaults(func=cmd_records)
+
+    hv = sub.add_parser("harvest", help="用已打开页面上的帖子补齐枚举漏掉的部分")
+    hv.add_argument("--dest", required=True)
+    hv.add_argument("--state", required=True)
+    hv.add_argument("--url-contains", required=True)
+    hv.add_argument("--allow-missing", action="store_true")
+    add_auth(hv)
+    hv.set_defaults(func=cmd_harvest)
 
     dd = sub.add_parser("dedupe", help="fold byte-identical files into the earliest copy")
     dd.add_argument("--dest", required=True)
