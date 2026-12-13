@@ -463,3 +463,36 @@ test('download resets its counters every run (failed is not cumulative)', { skip
   assert.deepEqual(after.previous, { files: 99, failed: 5, skipped: 7 }, 'previous run is kept as history only')
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('a failing harvest does not block the download steps', async () => {
+  const { createTaskRunner } = await import('../index.js')
+  const { EventEmitter } = await import('node:events')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-opt-'))
+  const calls = []
+  const fakeSpawn = (python, argv) => {
+    calls.push(argv[1])
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdout.setEncoding = () => {}
+    child.stderr.setEncoding = () => {}
+    child.kill = () => {}
+    setTimeout(() => {
+      if (argv[1] === 'harvest') child.stderr.emit('data', 'harvest boom\n')
+      child.stdout.emit('end')
+      child.emit('close', argv[1] === 'harvest' ? 2 : 0, null)
+    }, 0)
+    return child
+  }
+  const runner = createTaskRunner({
+    settings: { stateDir: dir },
+    resolvePython: async () => '/usr/bin/python3',
+    spawnImpl: fakeSpawn,
+  })
+  runner.start('https://x.com/someone/all', path.join(dir, 'out'))
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.deepEqual(calls, ['plan', 'harvest', 'dedupe', 'download', 'records', 'inject'])
+  assert.equal(runner.snapshot().phase, 'done', 'harvest failure must not fail the run')
+  runner.dispose()
+  fs.rmSync(dir, { recursive: true, force: true })
+})

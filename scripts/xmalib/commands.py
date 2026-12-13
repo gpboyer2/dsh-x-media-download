@@ -238,9 +238,8 @@ def plan_summary(state_dir: str, dest: str, scan_dirs, free_path=None) -> dict:
 
 
 def harvest_from_tab(state_dir: str, dest: str, url_contains: str, auth, pace=(1.0, 2.0)) -> int:
+    # 只认这个账号自己的页面：退回任意 X 页面会把别的账号的帖子串进本账号的枚举
     target = _osascript(FIND_TAB.replace("{needle}", url_contains))
-    if not target:
-        target = _osascript(FIND_TAB.replace("{needle}", "x.com"))
     if not target:
         return -1
     window, tab = target.split(",")
