@@ -4,7 +4,7 @@
  *
  * 客户端 bundle 必须是单文件（宿主用 window.__ModuleLoader__.load 注入），
  * 所以源码按职责拆开、构建时按固定顺序拼接。顺序即依赖顺序：
- *   config → styles → api → components → bootstrap
+ *   config → format → styles → api → components → bootstrap
  *
  * 用法：
  *   node scripts/build-client.mjs           # 重新生成 client.js
@@ -19,7 +19,7 @@ const SRC = path.join(ROOT, 'src', 'client')
 const OUT = path.join(ROOT, 'client.js')
 
 /** 拼接顺序即依赖顺序，别随手改。 */
-export const ORDER = ['config.js', 'styles.js', 'api.js', 'components.js', 'bootstrap.js']
+export const ORDER = ['config.js', 'format.js', 'styles.js', 'api.js', 'components.js', 'bootstrap.js']
 
 const HEADER = `// dsh-x-media-download — client half.
 // 由 scripts/build-client.mjs 从 src/client/*.js 生成；改逻辑请改源码再重新构建。

@@ -19,6 +19,16 @@
     stopped: { text: '已停止', tone: 'warn' },
   };
 
+  // ---- format.js ----
+// 纯格式化：时间戳 → 界面上的短时间。与网络、组件都无关。
+  function formatTime(ms) {
+    if (!ms) return '—';
+    var d = new Date(ms);
+    return d.toLocaleString('zh-CN', {
+      hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    });
+  }
+
   // ---- styles.js ----
 // 设置页样式（只用宿主的设计变量，跟随主题）。
   var CSS = [
@@ -80,14 +90,6 @@
     try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text.slice(0, 300) }; }
     if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
     return data;
-  }
-
-  function formatTime(ms) {
-    if (!ms) return '—';
-    var d = new Date(ms);
-    return d.toLocaleString('zh-CN', {
-      hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    });
   }
 
   // ---- components.js ----
