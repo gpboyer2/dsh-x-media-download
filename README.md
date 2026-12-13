@@ -156,14 +156,31 @@ node --test test/*.test.mjs      # 纯函数 + CLI 冒烟
 python3 scripts/xma.py --help
 ```
 
-结构：
+结构（按职责分层，公共逻辑在 `lib/utils` 与 `scripts/xmalib`，不散落在入口文件里）：
 
 ```
-index.js              插件入口：注册技能 + 5 个工具
-scripts/xma.py        枚举 / 下载 / 记录 / 校验 / 注入
-skill/SKILL.md        作业规范与踩坑清单（模型加载的正文）
-cordis.patch.yml      组合包补丁
+index.js                 装配层：读配置 → 注册技能 / 工具 / 设置页路由
+lib/config.js            默认配置
+lib/meta.js              包内路径（CLI、技能文件）与版本
+lib/utils/paths.js       ~ 与相对路径展开
+lib/utils/json.js        原子读写 JSON、非空行数
+lib/utils/target.js      账号链接 → handle、两个必填参数校验
+lib/cli/args.js          参数 → xma.py 命令行
+lib/cli/python.js        跑子进程、挑带 yt-dlp 的解释器
+lib/state/summary.js     状态目录摘要、status 响应
+lib/task/runner.js       plan → dedupe → download → records → inject
+lib/http/routes.js       设置页的 5 条路由
+lib/tools/schemas.js     5 个工具的参数 schema
+lib/tools/register.js    5 个工具的注册
+lib/skill.js             运行时技能
+client.js                浏览器 bundle（由 scripts/build-client.mjs 生成）
+src/client/*.js          客户端源码：config / styles / api / components / bootstrap
+scripts/xma.py           CLI 入口
+scripts/xmalib/          Python 公共库：const / errors / model / store / net / media
+skill/SKILL.md           作业规范与踩坑清单（模型加载的正文）
 ```
+
+改客户端逻辑改 `src/client/*.js`，然后 `npm run build:client` 重新生成 `client.js`；CI 会校验两者同步。
 
 ## 已知限制
 

@@ -1,11 +1,13 @@
 // dsh-x-media-download — client half.
-// 设置 → X 媒体下载：填两个必填参数（账号主页链接 + 下载目录），点一下就把整个账号的媒体拉下来。
+// 由 scripts/build-client.mjs 从 src/client/*.js 生成；改逻辑请改源码再重新构建。
 (function () {
   'use strict';
 
+  // ---- config.js ----
+// 插件 id、接口前缀、构建号与阶段文案。
   var PLUGIN_ID = 'dsh-x-media-download';
   var API = '/api/x-media-download';
-  var BUILD = '0.3.0';
+  var BUILD = '0.3.2';
 
   var PHASES = {
     idle: { text: '空闲', tone: '' },
@@ -17,6 +19,8 @@
     stopped: { text: '已停止', tone: 'warn' },
   };
 
+  // ---- styles.js ----
+// 设置页样式（只用宿主的设计变量，跟随主题）。
   var CSS = [
     '.xmd-page{display:flex;flex-direction:column;gap:12px;max-width:760px;color:var(--dsw-alias-label-primary,#1a1a1a);}',
     '.xmd-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}',
@@ -54,6 +58,8 @@
     '.xmd-foot{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:11px;color:var(--dsw-alias-label-secondary);}',
   ].join('\n');
 
+  // ---- api.js ----
+// 设置页与宿主路由之间的唯一通道。
   async function api(path, options) {
     var opts = options || {};
     var init = { method: opts.method || 'GET', headers: {} };
@@ -77,6 +83,8 @@
     });
   }
 
+  // ---- components.js ----
+// 纯展示组件：Row + Page。不碰网络、不碰存储。
   function createComponents(React) {
     var h = React.createElement;
     var useState = React.useState;
@@ -279,6 +287,8 @@
     return { Page: Page };
   }
 
+  // ---- bootstrap.js ----
+// 把 Page 注册进 settings.section。
   if (typeof globalThis !== 'undefined') {
     globalThis.__X_MEDIA_DOWNLOAD_INTERNALS__ = { createComponents: createComponents, BUILD: BUILD };
   }
@@ -314,4 +324,5 @@
       },
     });
   }
+
 })();

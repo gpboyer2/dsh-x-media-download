@@ -86,7 +86,8 @@ test('python CLI is runnable and its pure helpers behave', { skip: !python() && 
     assert.ok(help.includes(verb), `--help should list ${verb}`)
   }
   const script = [
-    'import importlib.util, json, sys',
+    'import importlib.util, json, os, sys',
+    'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
     'print(json.dumps({',
@@ -105,7 +106,8 @@ test('python CLI is runnable and its pure helpers behave', { skip: !python() && 
 test('python file names round-trip through the record parser regex', { skip: !python() && 'no python3' }, () => {
   const py = python()
   const script = [
-    'import importlib.util, json',
+    'import importlib.util, json, os, sys',
+    'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
     'print(json.dumps(m.NAME_RE.match("@a_b_1234567890_3.jpg").groups()))',
@@ -346,7 +348,8 @@ test('python folds byte-identical files and keeps a record alias', { skip: !pyth
   fs.writeFileSync(path.join(dir, '@a_333333333333333333_1.jpg'), Buffer.from('different'))
 
   const script = [
-    'import importlib.util, json, sys',
+    'import importlib.util, json, os, sys',
+    'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
     'groups = m.find_content_duplicates(sys.argv[1])',
@@ -357,7 +360,8 @@ test('python folds byte-identical files and keeps a record alias', { skip: !pyth
   assert.equal(groups[0][1].length, 1)
 
   const applyScript = [
-    'import importlib.util, sys',
+    'import importlib.util, os, sys',
+    'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
     'm.main(["dedupe", "--dest", sys.argv[1], "--state", sys.argv[2], "--apply"])',

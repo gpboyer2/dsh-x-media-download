@@ -18,7 +18,8 @@
     "./icon": "./icon.svg"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "build:client": "node scripts/build-client.mjs",
+    "test": "node scripts/build-client.mjs --check && node --test test/*.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -53,8 +54,12 @@
   "files": [
     "index.js",
     "client.js",
+    "lib/**/*.js",
+    "src/client/*.js",
     "cordis.patch.yml",
     "scripts/xma.py",
+    "scripts/xmalib/*.py",
+    "scripts/build-client.mjs",
     "skill/SKILL.md",
     "locale/*.json",
     "icon.svg",

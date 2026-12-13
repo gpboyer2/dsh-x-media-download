@@ -28,6 +28,16 @@ the browser's cookies, and ``ffprobe`` / ``sips`` only for ``verify``.
 
 from __future__ import annotations
 
+from xmalib.const import UA, BEARER, QUERY_IDS, FEATURES, FIELD_TOGGLES, NAME_RE, HANDLE_RE, STATUS_RE
+from xmalib.errors import XmaError, RateLimited
+from xmalib.model import (safe_handle, parse_target, media_name, unwrap, author_of, best_video,
+                          media_of, parse_page, tweet_record)
+from xmalib.store import (load_json, save_json, free_gb, state_paths, load_state, read_tweets,
+                          append_tweets, existing_pairs, _dedupe_file, load_dedupe, save_dedupe, log)
+from xmalib.net import (query_id, gql, resolve_auth, _cookies_from_browser, _cookies_from_file,
+                        _cookies_via_helper, _find_ytdlp_python)
+from xmalib.media import _md5, find_content_duplicates, _find_same_content, download_one
+
 import argparse
 import base64
 import hashlib
@@ -43,312 +53,62 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
-BEARER = (
-    "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs"
-    "%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
-)
 
 # Query ids rotate with X deploys. Override with XMA_QUERY_IDS='{"UserTweets":"..."}'
 # or run `xma.py discover`. A 404 from the API means "this id is stale", not
 # "the account is gone" — the message says so.
-QUERY_IDS = {
-    "UserByScreenName": "681MIj51w00Aj6dY0GXnHw",
-    "UserTweets": "RyDU3I9VJtPF-Pnl6vrRlw",
-    "UserMedia": "Ecl7YvFIuRaUPonVOHzoOA",
-    "TweetResultByRestId": "8CEYnZhCp0dx9DFyyEBlbQ",
-}
-
-FEATURES = {
-    "rweb_video_screen_enabled": False,
-    "profile_label_improvements_pcf_label_in_post_enabled": True,
-    "rweb_tipjar_consumption_enabled": True,
-    "verified_phone_label_enabled": False,
-    "creator_subscriptions_tweet_preview_api_enabled": True,
-    "responsive_web_graphql_timeline_navigation_enabled": True,
-    "responsive_web_graphql_skip_user_profile_image_extensions_enabled": False,
-    "premium_content_api_read_enabled": False,
-    "communities_web_enable_tweet_community_results_fetch": True,
-    "c9s_tweet_anatomy_moderator_badge_enabled": True,
-    "responsive_web_grok_analyze_button_fetch_trends_enabled": False,
-    "responsive_web_grok_analyze_post_followups_enabled": True,
-    "responsive_web_jetfuel_frame": False,
-    "responsive_web_grok_share_attachment_enabled": True,
-    "articles_preview_enabled": True,
-    "responsive_web_edit_tweet_api_enabled": True,
-    "graphql_is_translatable_rweb_tweet_is_translatable_enabled": True,
-    "view_counts_everywhere_api_enabled": True,
-    "longform_notetweets_consumption_enabled": True,
-    "responsive_web_twitter_article_tweet_consumption_enabled": True,
-    "tweet_awards_web_tipping_enabled": False,
-    "responsive_web_grok_show_grok_translated_post": False,
-    "responsive_web_grok_analysis_button_from_backend": False,
-    "creator_subscriptions_quote_tweet_preview_enabled": False,
-    "freedom_of_speech_not_reach_fetch_enabled": True,
-    "standardized_nudges_misinfo": True,
-    "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": True,
-    "longform_notetweets_rich_text_read_enabled": True,
-    "longform_notetweets_inline_media_enabled": True,
-    "responsive_web_grok_image_annotation_enabled": True,
-    "responsive_web_enhance_cards_enabled": False,
-}
-FIELD_TOGGLES = {"withArticlePlainText": False}
-
-NAME_RE = re.compile(r"^@(.+)_(\d{6,25})_(\d+)\.([A-Za-z0-9]+)$")
-HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
-STATUS_RE = re.compile(r"(?:x|twitter)\.com/([^/]+)/status/(\d+)")
 
 
-class XmaError(RuntimeError):
-    pass
+
+
 
 
 # --------------------------------------------------------------------------
 # small utilities
 # --------------------------------------------------------------------------
-def log(msg: str) -> None:
-    print(msg, flush=True)
 
 
-def safe_handle(handle: str) -> str:
-    """Filesystem-safe author handle; must match the userscript's naming."""
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", handle or "unknown")
 
 
-def parse_target(text: str) -> str:
-    """Accept a bare handle, an @handle, or any x.com profile URL."""
-    t = (text or "").strip()
-    if not t:
-        raise XmaError("empty target: pass a handle or https://x.com/<handle>/all")
-    m = STATUS_RE.search(t)
-    if m:
-        return m.group(1)
-    if "x.com/" in t or "twitter.com/" in t:
-        tail = t.split("://", 1)[-1].split("/", 1)[-1]
-        t = tail.split("/")[0].split("?")[0]
-    return t.lstrip("@")
 
 
-def media_name(handle: str, tweet_id: str, index: int, ext: str) -> str:
-    return f"@{safe_handle(handle)}_{tweet_id}_{index}.{ext}"
 
 
-def load_json(path: str, default):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
 
 
-def save_json(path: str, value) -> None:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(value, fh, ensure_ascii=False)
-    os.replace(tmp, path)
 
 
-def free_gb(path: str) -> float:
-    """Free space of the volume holding `path`, even if the directory does not exist yet."""
-    probe = os.path.abspath(path or os.path.expanduser("~"))
-    while probe and not os.path.exists(probe):
-        parent = os.path.dirname(probe)
-        if parent == probe:
-            break
-        probe = parent
-    st = os.statvfs(probe or os.path.expanduser("~"))
-    return st.f_bavail * st.f_frsize / 1e9
 
 
 # --------------------------------------------------------------------------
 # auth: reuse the browser session (never re-implement login)
 # --------------------------------------------------------------------------
-def _find_ytdlp_python():
-    """Another interpreter on this machine that can import yt_dlp, if any."""
-    candidates = [sys.executable, "/opt/homebrew/bin/python3", "/usr/local/bin/python3",
-                  "/usr/bin/python3", "python3.13", "python3.12", "python3.11", "python3.9"]
-    for candidate in candidates:
-        if not candidate or candidate == sys.executable:
-            continue
-        try:
-            proc = subprocess.run([candidate, "-c", "import yt_dlp"], capture_output=True, timeout=30)
-        except Exception:
-            continue
-        if proc.returncode == 0:
-            return candidate
-    return None
 
 
-def _cookies_via_helper(browser: str, profile: str | None):
-    """Re-run this script under an interpreter that has yt-dlp (system python often does)."""
-    helper = _find_ytdlp_python()
-    if not helper:
-        raise XmaError(
-            "reading Chrome cookies needs yt-dlp, and no interpreter here has it:\n"
-            f"  {sys.executable} -m pip install -U yt-dlp\n"
-            "or pass --cookies-file with a Netscape cookies.txt export."
-        )
-    proc = subprocess.run([helper, os.path.abspath(__file__), "--emit-cookies", browser, profile or ""],
-                          capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise XmaError("cookie helper failed: " + (proc.stderr or proc.stdout).strip()[-400:])
-    payload = json.loads(proc.stdout.strip().splitlines()[-1])
-    return payload["cookie"], payload["ct0"]
 
 
-def _cookies_from_browser(browser: str, profile: str | None):
-    try:
-        from yt_dlp.cookies import extract_cookies_from_browser  # type: ignore
-    except ImportError:  # pragma: no cover - depends on the machine
-        return _cookies_via_helper(browser, profile)
-    jar = extract_cookies_from_browser(browser, profile=profile)
-    pairs, values = [], {}
-    for c in jar:
-        domain = c.domain or ""
-        if "x.com" not in domain and "twitter.com" not in domain:
-            continue
-        if c.name in values:
-            continue
-        values[c.name] = c.value
-        pairs.append(f"{c.name}={c.value}")
-    if "auth_token" not in values or "ct0" not in values:
-        raise XmaError(
-            f"no x.com auth_token/ct0 in browser profile [{browser}/{profile or 'default'}]; "
-            "open x.com in that profile and log in, or pass --cookies-file."
-        )
-    return "; ".join(pairs), values["ct0"]
 
 
-def _cookies_from_file(path: str):
-    pairs, values = [], {}
-    with open(os.path.expanduser(path), "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
-                continue
-            line = line[len("#HttpOnly_"):] if line.startswith("#HttpOnly_") else line
-            fields = line.split("\t")
-            if len(fields) < 7:
-                continue
-            values[fields[5]] = fields[6]
-            pairs.append(f"{fields[5]}={fields[6]}")
-    if "auth_token" not in values or "ct0" not in values:
-        raise XmaError(f"{path} has no auth_token/ct0")
-    return "; ".join(pairs), values["ct0"]
 
 
-def resolve_auth(args):
-    if getattr(args, "cookies_file", None):
-        return _cookies_from_file(args.cookies_file)
-    return _cookies_from_browser(getattr(args, "cookies_browser", "chrome"),
-                                 getattr(args, "browser_profile", None))
 
 
 # --------------------------------------------------------------------------
 # GraphQL
 # --------------------------------------------------------------------------
-def query_id(op: str) -> str:
-    override = os.environ.get("XMA_QUERY_IDS")
-    if override:
-        try:
-            table = json.loads(override)
-        except ValueError:
-            table = {}
-        if table.get(op):
-            return table[op]
-    if op not in QUERY_IDS:
-        raise XmaError(f"no query id for {op}; set XMA_QUERY_IDS")
-    return QUERY_IDS[op]
 
 
-def gql(op: str, variables: dict, auth, timeout: int = 40, extra_headers=None) -> dict:
-    cookie, ct0 = auth
-    params = {
-        "variables": json.dumps(variables, separators=(",", ":")),
-        "features": json.dumps(FEATURES, separators=(",", ":")),
-        "fieldToggles": json.dumps(FIELD_TOGGLES, separators=(",", ":")),
-    }
-    url = f"https://x.com/i/api/graphql/{query_id(op)}/{op}?" + urllib.parse.urlencode(params)
-    headers = {
-        "user-agent": UA,
-        "authorization": BEARER,
-        "cookie": cookie,
-        "x-csrf-token": ct0,
-        "referer": "https://x.com/",
-        "accept": "*/*",
-    }
-    headers.update(extra_headers or {})
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "ignore")[:300]
-        if exc.code in (401, 403):
-            raise XmaError(
-                f"X session rejected the request (HTTP {exc.code}) — cookies expired or "
-                f"the account is restricted. Re-login in Chrome and retry. Body: {body}"
-            ) from exc
-        if exc.code == 429:
-            reset = (exc.headers or {}).get("x-rate-limit-reset")
-            raise RateLimited(reset) from exc
-        if exc.code == 404:
-            raise XmaError(
-                f"{op} returned 404: its query id is stale. Refresh the table with "
-                f"`xma.py discover`, set XMA_QUERY_IDS, or copy the id from the "
-                f"browser's Network tab. Body: {body}"
-            ) from exc
-        raise XmaError(f"{op} failed (HTTP {exc.code}): {body}") from exc
-    except urllib.error.URLError as exc:
-        raise XmaError(f"network error talking to x.com: {exc.reason}") from exc
 
 
-class RateLimited(RuntimeError):
-    def __init__(self, reset):
-        super().__init__("429")
-        self.reset = reset
-
-    def wait_seconds(self, base: int = 20, jitter: int = 40) -> float:
-        wait = 0
-        if self.reset and str(self.reset).isdigit():
-            wait = max(0, int(self.reset) - int(time.time()))
-        return wait + random.uniform(base, base + jitter)
 
 
 # --------------------------------------------------------------------------
 # timeline parsing
 # --------------------------------------------------------------------------
-def unwrap(obj):
-    if not isinstance(obj, dict):
-        return {}
-    if isinstance(obj.get("tweet"), dict):
-        return obj["tweet"]
-    return obj
 
 
-def author_of(tweet: dict):
-    user = (((tweet.get("core") or {}).get("user_results") or {}).get("result") or {})
-    if user.get("__typename") == "UserUnavailable":
-        return "", ""
-    legacy = user.get("legacy") or {}
-    core = user.get("core") or {}
-    return (legacy.get("screen_name") or core.get("screen_name") or "",
-            legacy.get("name") or core.get("name") or "")
 
 
-def best_video(variants):
-    best, best_rate = None, -1
-    for v in variants or []:
-        if v.get("content_type") != "video/mp4":
-            continue
-        rate = v.get("bitrate") or 0
-        if rate > best_rate:
-            best, best_rate = v, rate
-    return best
 
 
 def media_entry(m: dict):
@@ -386,15 +146,6 @@ def media_entry(m: dict):
     return None
 
 
-def media_of(tweet: dict):
-    legacy = tweet.get("legacy") or {}
-    entities = legacy.get("extended_entities") or legacy.get("entities") or {}
-    out = []
-    for m in entities.get("media", []) or []:
-        entry = media_entry(m)
-        if entry:
-            out.append(entry)
-    return out
 
 
 # Link cards (a tweet that only links out, e.g. to Patreon) still show a picture on
@@ -465,114 +216,19 @@ def media_with_card(tweet: dict):
     return [card] if card else []
 
 
-def parse_page(payload: dict):
-    """Return (tweets, bottom_cursor, terminated) from a UserTweets/UserMedia page."""
-    tweets, bottom, terminated = [], None, False
-    try:
-        result = payload["data"]["user"]["result"]
-        timeline = result.get("timeline_v2") or result.get("timeline")
-        instructions = timeline["timeline"]["instructions"]
-    except (KeyError, TypeError):
-        return tweets, None, True
-    for ins in instructions:
-        if ins.get("type") == "TimelineTerminateTimeline":
-            terminated = True
-        for entry in ins.get("entries", []) or []:
-            content = entry.get("content", {})
-            if content.get("entryType") == "TimelineTimelineCursor" and content.get("cursorType") == "Bottom":
-                bottom = content.get("value")
-            candidates = [(content.get("itemContent") or {})]
-            for item in content.get("items", []) or []:
-                candidates.append(((item.get("item") or {}).get("itemContent") or {}))
-            for item in candidates:
-                res = (item.get("tweet_results") or {}).get("result")
-                if res:
-                    tweets.append(res)
-    return tweets, bottom, terminated
 
 
-def tweet_record(result: dict):
-    """Normalise one timeline item; retweets collapse onto the original tweet."""
-    tweet = unwrap(result)
-    if not tweet or tweet.get("__typename") == "TweetTombstone":
-        return None
-    legacy = tweet.get("legacy") or {}
-    outer_id = tweet.get("rest_id") or legacy.get("id_str")
-    retweeted = (legacy.get("retweeted_status_result") or {}).get("result")
-    if retweeted:
-        original = unwrap(retweeted)
-        original_legacy = original.get("legacy") or {}
-        tweet_id = original.get("rest_id") or original_legacy.get("id_str")
-        handle, name = author_of(original)
-        record = {
-            "tweet_id": tweet_id,
-            "handle": handle,
-            "name": name,
-            "media": media_with_card(original),
-            "created_at": original_legacy.get("created_at"),
-            "is_retweet": True,
-            "outer_id": outer_id,
-            "outer_handle": author_of(tweet)[0],
-            "text": (original_legacy.get("full_text") or "")[:200],
-        }
-    else:
-        tweet_id = outer_id
-        handle, name = author_of(tweet)
-        record = {
-            "tweet_id": tweet_id,
-            "handle": handle,
-            "name": name,
-            "media": media_with_card(tweet),
-            "created_at": legacy.get("created_at"),
-            "is_retweet": False,
-            "outer_id": None,
-            "outer_handle": None,
-            "text": (legacy.get("full_text") or "")[:200],
-        }
-    return record if tweet_id else None
 
 
 # --------------------------------------------------------------------------
 # state
 # --------------------------------------------------------------------------
-def state_paths(state_dir: str):
-    return {
-        "dir": state_dir,
-        "state": os.path.join(state_dir, "state.json"),
-        "tweets": os.path.join(state_dir, "tweets.jsonl"),
-        "failures": os.path.join(state_dir, "failures.jsonl"),
-    }
 
 
-def load_state(state_dir: str) -> dict:
-    paths = state_paths(state_dir)
-    return load_json(paths["state"], {
-        "handle": None, "user_id": None, "cursor": None, "done": False,
-        "pages": 0, "tweets": 0, "media": 0, "zero_streak": 0,
-        "media_count": None, "statuses": None, "followers": None,
-        "own_media_done": False, "rate_limited": 0,
-    })
 
 
-def read_tweets(state_dir: str):
-    path = state_paths(state_dir)["tweets"]
-    if not os.path.exists(path):
-        return []
-    out = []
-    with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                out.append(json.loads(line))
-    return out
 
 
-def append_tweets(state_dir: str, records) -> None:
-    path = state_paths(state_dir)["tweets"]
-    os.makedirs(state_dir, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        for rec in records:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 def write_tweets(state_dir: str, rows) -> None:
@@ -789,60 +445,10 @@ def cmd_plan(args) -> int:
 # --------------------------------------------------------------------------
 # download
 # --------------------------------------------------------------------------
-def download_one(url: str, path: str) -> int:
-    part = path + ".part"
-    req = urllib.request.Request(url, headers={"user-agent": UA, "accept": "*/*",
-                                               "referer": "https://x.com/"})
-    total = 0
-    with urllib.request.urlopen(req, timeout=180) as resp, open(part, "wb") as fh:
-        while True:
-            chunk = resp.read(262144)
-            if not chunk:
-                break
-            fh.write(chunk)
-            total += len(chunk)
-        fh.flush()
-        os.fsync(fh.fileno())
-    if total == 0:
-        os.remove(part)
-        raise XmaError("empty response body")
-    os.replace(part, path)
-    return total
 
 
-def existing_pairs(dest: str):
-    """(tweet_id, index) already on disk — the handle prefix is ignored on purpose.
-
-    Authors rename themselves; the same media then shows up under a different
-    `@handle_tweetId_index` name. Deduping by the pair keeps one copy.
-    """
-    pairs = set()
-    if not os.path.isdir(dest):
-        return pairs
-    for fn in os.listdir(dest):
-        if fn.startswith("._") or fn.endswith(".part"):
-            continue
-        m = NAME_RE.match(fn)
-        if m:
-            pairs.add((m.group(2), int(m.group(3))))
-    return pairs
 
 
-def _find_same_content(dest: str, path: str):
-    """Return an existing identical file (different name) or None."""
-    size = os.path.getsize(path)
-    digest = _md5(path)
-    for fn in os.listdir(dest):
-        if fn.startswith("._") or fn.endswith(".part") or not NAME_RE.match(fn):
-            continue
-        other = os.path.join(dest, fn)
-        if os.path.abspath(other) == os.path.abspath(path):
-            continue
-        if os.path.getsize(other) != size:
-            continue
-        if _md5(other) == digest:
-            return fn
-    return None
 
 
 def cmd_download(args) -> int:
@@ -951,49 +557,14 @@ def cmd_download(args) -> int:
 # media ids, identical bytes). One file per tweet is the naming rule, but the
 # user does not want eight copies of one photo: keep the earliest file and let
 # the later tweets point at it through dedupe.json.
-def _md5(path: str, chunk: int = 1 << 20) -> str:
-    h = hashlib.md5()
-    with open(path, "rb") as fh:
-        while True:
-            block = fh.read(chunk)
-            if not block:
-                break
-            h.update(block)
-    return h.hexdigest()
 
 
-def _dedupe_file(state_dir: str) -> str:
-    return os.path.join(state_dir, "dedupe.json")
 
 
-def load_dedupe(state_dir: str) -> dict:
-    return load_json(_dedupe_file(state_dir), {}) or {}
 
 
-def save_dedupe(state_dir: str, mapping: dict) -> None:
-    save_json(_dedupe_file(state_dir), mapping)
 
 
-def find_content_duplicates(dest: str):
-    """Group files by (size, md5). Returns [(keep, [extra...])] with keep = oldest."""
-    by_size = {}
-    for fn in os.listdir(dest):
-        if fn.startswith("._") or fn.endswith(".part") or not NAME_RE.match(fn):
-            continue
-        by_size.setdefault(os.path.getsize(os.path.join(dest, fn)), []).append(fn)
-    groups = []
-    for size, names in by_size.items():
-        if len(names) < 2:
-            continue
-        by_hash = {}
-        for fn in names:
-            by_hash.setdefault(_md5(os.path.join(dest, fn)), []).append(fn)
-        for names2 in by_hash.values():
-            if len(names2) < 2:
-                continue
-            names2.sort(key=lambda f: os.stat(os.path.join(dest, f)).st_mtime)
-            groups.append((names2[0], names2[1:]))
-    return groups
 
 
 def cmd_dedupe(args) -> int:

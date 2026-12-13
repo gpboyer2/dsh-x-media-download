@@ -1,0 +1,202 @@
+// 纯展示组件：Row + Page。不碰网络、不碰存储。
+  function createComponents(React) {
+    var h = React.createElement;
+    var useState = React.useState;
+    var useEffect = React.useEffect;
+    var useRef = React.useRef;
+
+    function Row(props) {
+      return h('div', { className: 'xmd-row' },
+        h('span', { className: 'xmd-k' }, props.k),
+        h('span', { className: 'xmd-v' }, props.children != null ? props.children : '—')
+      );
+    }
+
+    function Page() {
+      var dataState = useState(null);
+      var data = dataState[0], setData = dataState[1];
+      var urlState = useState('');
+      var url = urlState[0], setUrl = urlState[1];
+      var destState = useState('');
+      var dest = destState[0], setDest = destState[1];
+      var errorState = useState('');
+      var error = errorState[0], setError = errorState[1];
+      var busyState = useState('');
+      var busy = busyState[0], setBusy = busyState[1];
+      var noteState = useState('');
+      var note = noteState[0], setNote = noteState[1];
+      var dedupeState = useState(true);
+      var dedupe = dedupeState[0], setDedupe = dedupeState[1];
+      var timer = useRef(null);
+
+      function applyData(d) {
+        setData(d);
+        var form = d.form || {};
+        setUrl(function (prev) { return prev || form.url || ''; });
+        setDest(function (prev) { return prev || form.dest || ''; });
+        if (form.dedupe !== undefined) setDedupe(Boolean(form.dedupe));
+      }
+
+      function load() {
+        return api('/status')
+          .then(applyData)
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); });
+      }
+
+      useEffect(function () {
+        load();
+        return function () { if (timer.current) clearInterval(timer.current); };
+      }, []);
+
+      var phase = (data && data.task && data.task.phase) || 'idle';
+      var running = phase === 'plan' || phase === 'download' || phase === 'records';
+
+      useEffect(function () {
+        if (timer.current) { clearInterval(timer.current); timer.current = null; }
+        if (!running) return undefined;
+        timer.current = setInterval(function () {
+          api('/status').then(applyData).catch(function () {});
+        }, 2000);
+        return function () { if (timer.current) clearInterval(timer.current); };
+      }, [running]);
+
+      function start() {
+        setError('');
+        setNote('');
+        if (!url.trim()) { setError('账号主页链接必填'); return; }
+        if (!dest.trim()) { setError('下载目录必填'); return; }
+        setBusy('start');
+        api('/run', { method: 'POST', body: { url: url.trim(), dest: dest.trim(), dedupe: dedupe } })
+          .then(function () { setNote('已开始：先枚举，再下载，最后写记录'); return load(); })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
+          .finally(function () { setBusy(''); });
+      }
+
+      function stop() {
+        setBusy('stop');
+        api('/stop', { method: 'POST', body: {} })
+          .then(function (r) { setNote(r && r.stopped ? '已请求停止' : '当前没有在跑的任务'); return load(); })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
+          .finally(function () { setBusy(''); });
+      }
+
+      function injectRecords() {
+        setBusy('inject');
+        setError('');
+        setNote('');
+        var handle = (task && task.handle) || (summary && summary.handle) || '';
+        api('/inject', { method: 'POST', body: { handle: handle } })
+          .then(function (r) {
+            if (r && r.detail && r.detail.indexOf('no-tab') > -1) {
+              setNote('没找到已打开的 X 标签页：先打开 https://x.com/' + handle + '/all ，再点一次');
+              return;
+            }
+            setNote('记录已写入页面，刷新 X 标签页后按钮会变成 ✓');
+          })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
+          .finally(function () { setBusy(''); });
+      }
+
+      function reveal() {
+        setBusy('reveal');
+        api('/reveal', { method: 'POST', body: {} })
+          .then(function () { setNote('已在 Finder 中打开'); })
+          .catch(function (e) { setError(e && e.message ? e.message : String(e)); })
+          .finally(function () { setBusy(''); });
+      }
+
+      var meta = PHASES[phase] || PHASES.idle;
+      var task = (data && data.task) || {};
+      var summary = (data && data.summary) || {};
+
+      return h('div', { className: 'xmd-page' },
+        h('div', { className: 'xmd-head' },
+          h('div', null,
+            h('h2', { className: 'xmd-title' }, 'X 媒体下载'),
+            h('p', { className: 'xmd-sub' },
+              '填账号主页链接和下载目录，剩下的交给它：枚举 /all（转推取原帖）→ 串行下载 → 写入页面 ✓ 记录（写完刷新 X 页面生效）。')
+          ),
+          h('span', { className: 'xmd-badge' + (meta.tone ? ' xmd-badge-' + meta.tone : '') }, meta.text)
+        ),
+
+        h('div', { className: 'xmd-card' },
+          h('div', { className: 'xmd-field' },
+            h('label', { className: 'xmd-label' }, '账号主页链接', h('span', { className: 'xmd-req' }, '必填')),
+            h('input', {
+              className: 'xmd-input' + (error && !url.trim() ? ' xmd-input-bad' : ''),
+              value: url,
+              placeholder: 'https://x.com/xuanbaoer9178/all',
+              spellCheck: false,
+              onChange: function (e) { setUrl(e.target.value); },
+            }),
+            h('span', { className: 'xmd-hint' }, '带 /all 的主页；只写账号名也行')
+          ),
+          h('div', { className: 'xmd-field' },
+            h('label', { className: 'xmd-label' }, '下载目录', h('span', { className: 'xmd-req' }, '必填')),
+            h('input', {
+              className: 'xmd-input' + (error && !dest.trim() ? ' xmd-input-bad' : ''),
+              value: dest,
+              placeholder: '/Volumes/Twitter/twitter-2026121301',
+              spellCheck: false,
+              onChange: function (e) { setDest(e.target.value); },
+            }),
+            h('span', { className: 'xmd-hint' }, '绝对路径；外置盘请写挂载后的路径')
+          ),
+          h('label', { className: 'xmd-check' },
+            h('input', {
+              type: 'checkbox', checked: dedupe,
+              onChange: function (e) { setDedupe(e.target.checked); },
+            }),
+            '相同图片只保留一份（按内容去重，后来的推文指向已有文件）'
+          ),
+          h('div', { className: 'xmd-actions' },
+            h('button', {
+              type: 'button', className: 'xmd-btn xmd-btn-primary',
+              disabled: running || busy === 'start', onClick: start,
+            }, running ? '正在跑…' : (phase === 'done' ? '再跑一次' : '开始下载')),
+            h('button', {
+              type: 'button', className: 'xmd-btn xmd-btn-danger',
+              disabled: !running || busy === 'stop', onClick: stop,
+            }, '停止'),
+            h('button', {
+              type: 'button', className: 'xmd-btn xmd-btn-ghost',
+              disabled: running || busy === 'inject', onClick: injectRecords,
+            }, busy === 'inject' ? '写入中…' : '写入页面记录')
+          ),
+          error ? h('div', { className: 'xmd-error' }, error) : null,
+          note ? h('div', { className: 'xmd-status' }, note) : null
+        ),
+
+        h('div', { className: 'xmd-card' },
+          h('div', { className: 'xmd-rows' },
+            h(Row, { k: '账号' }, task.handle ? '@' + task.handle : (summary.handle ? '@' + summary.handle : '还没跑过')),
+            h(Row, { k: '下载目录' }, task.dest ? h('span', { className: 'xmd-code' }, task.dest) : '—'),
+            h(Row, { k: '已枚举' },
+              (summary.tweets != null ? summary.tweets + ' 帖 · ' : '') +
+              (summary.media != null ? summary.media + ' 个媒体' : '—')),
+            h(Row, { k: '记录 / 失败' },
+              (summary.records != null ? summary.records + ' 条记录' : '—') + ' · ' +
+              (summary.failures != null ? summary.failures + ' 个失败' : '—')),
+            h(Row, { k: '更新时间' }, formatTime(summary.updatedAt))
+          ),
+          task.log && task.log.length
+            ? h('pre', { className: 'xmd-pre' }, task.log.slice(-14).join('\n'))
+            : null,
+          task.error ? h('div', { className: 'xmd-error' }, task.error) : null
+        ),
+
+        h('div', { className: 'xmd-foot' },
+          h('span', null, '状态目录 '),
+          h('span', { className: 'xmd-code' }, (data && data.stateDir) || '—'),
+          h('button', {
+            type: 'button', className: 'xmd-btn xmd-btn-ghost',
+            disabled: busy === 'reveal', onClick: reveal,
+          }, '打开'),
+          h('span', null, '· Python '),
+          h('span', null, (data && data.python) || '未找到带 yt-dlp 的解释器')
+        )
+      );
+    }
+
+    return { Page: Page };
+  }
