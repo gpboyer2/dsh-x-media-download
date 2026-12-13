@@ -210,3 +210,73 @@ test('client half registers a settings section', () => {
   assert.equal(pkg.dsh.client.platform, 'web')
   assert.ok(pkg.files.includes('client.js'))
 })
+
+test('host routes answer status and reveal through connection.fetch', async () => {
+  const { apply, STATUS_PATH, REVEAL_PATH } = await import('../index.js')
+  const routes = []
+  const ctx = {
+    skills: { register: () => {} },
+    tools: { register: () => {} },
+    inject: (services, callback) => {
+      assert.deepEqual(services, ['connection'])
+      callback({
+        connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } },
+        effect: (fn) => fn(),
+      })
+    },
+  }
+  apply(ctx, {})
+  assert.equal(routes.length, 2)
+  assert.deepEqual(routes.map(r => r.path).sort(), [STATUS_PATH, REVEAL_PATH].sort())
+  assert.deepEqual(routes.find(r => r.path === STATUS_PATH).methods, ['GET'])
+  assert.deepEqual(routes.find(r => r.path === REVEAL_PATH).methods, ['POST'])
+
+  const response = await routes.find(r => r.path === STATUS_PATH).fetch({ method: 'GET' })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /application\/json/)
+  const body = await response.json()
+  assert.equal(body.name, 'dsh-x-media-archive')
+  assert.equal(body.tools.length, 5)
+  assert.equal(body.skill, true)
+  assert.ok(body.summary && typeof body.summary.stateDir === 'string')
+})
+
+test('client half loads in the module loader and registers one settings section', async () => {
+  const vm = await import('node:vm')
+  const code = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
+  let captured
+  const style = { setAttribute() {}, textContent: '', parentNode: null }
+  const sandbox = {
+    window: { __ModuleLoader__: { load: (mod) => { captured = mod } } },
+    globalThis: {},
+    document: {
+      createElement: () => style,
+      head: { appendChild() {}, removeChild() {} },
+    },
+  }
+  vm.runInNewContext(code, sandbox)
+  assert.ok(captured, 'client.js must call window.__ModuleLoader__.load')
+  assert.equal(captured.id, 'dsh-x-media-archive')
+
+  const fakeReact = { createElement: () => null, useState: () => [null, () => {}], useEffect: () => {} }
+  const plugin = captured.factory(spec => {
+    assert.equal(spec, 'react')
+    return fakeReact
+  })
+  assert.equal(plugin.inject.length, 1)
+  assert.equal(plugin.inject[0], 'slots')
+
+  const registered = []
+  plugin.apply({
+    effect: (fn) => fn(),
+    slots: {
+      inject: (name, cb) => { assert.equal(name, 'settings.section'); cb() },
+      register: (spec, component) => { registered.push({ spec, component }) },
+    },
+  })
+  assert.equal(registered.length, 1)
+  assert.equal(registered[0].spec.name, 'settings.section')
+  assert.equal(registered[0].spec.id, 'x-media-archive')
+  assert.equal(registered[0].spec.label(), 'X 媒体归档')
+  assert.equal(typeof registered[0].component, 'function')
+})

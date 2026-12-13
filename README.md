@@ -125,6 +125,7 @@ python3 scripts/xma.py inject --records ~/.dsh/plugin-state/x-media-archive/reco
         python: ""                                            # 留空自动挑
         stateDir: ~/.dsh/plugin-state/x-media-archive          # 游标 / 已枚举 / 失败清单
         timeoutMs: 3600000                                     # 单次 CLI 超时
+        registerSkill: true                                    # 关掉后不再出现在技能列表，工具照常
 ```
 
 ## 隐私与安全

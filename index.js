@@ -45,6 +45,8 @@ export const DEFAULTS = {
   stateDir: '~/.dsh/plugin-state/x-media-archive',
   /** 单次 CLI 调用的超时；枚举一整条时间线可能跑十几分钟。 */
   timeoutMs: 3_600_000,
+  /** 是否把作业规范注册成运行时技能（关掉后模型仍可用工具，但不再出现在技能列表）。 */
+  registerSkill: true,
 }
 
 const PLAN_SCHEMA = {
@@ -315,7 +317,7 @@ export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
   const resolvePython = createPythonResolver(settings)
 
-  ctx.skills.register({
+  if (settings.registerSkill) ctx.skills.register({
     name: 'x-media-archive',
     description:
       '把 X 账号的全部媒体（含转推原帖）枚举并下载到本地：/all 游标翻页、原推命名、' +
