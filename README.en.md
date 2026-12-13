@@ -11,6 +11,10 @@ drives it through five tools.
 
 > Reads your own session only; cookies never leave the machine. No clicking, no scrolling.
 
+Media means photos, videos and GIFs attached to a post, **plus the preview image of a post
+that only carries a link card** (`kind=card`). The page userscript ignores those, so their
+button stays blue forever; the plugin archives them and writes the record itself.
+
 ## Install
 
 ```bash
@@ -51,6 +55,8 @@ Five fixed phases (enumerate → report → download → write records → verif
 - a CDN 403 is not an expired session — only `x.com` 401/403 stops the run;
 - `.part` then rename, because external drives drop out mid-write;
 - photos use `name=orig` and keep their real extension;
+- a post whose only picture is a link-card preview gets `kind=card` archived too, but only
+  when it has no real media, so one post never yields two files for the same picture;
 - 429 waits for `x-rate-limit-reset` plus 20–60 s jitter;
 - state and tools live in `~/.dsh/plugin-state/...`, never `/tmp`.
 

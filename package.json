@@ -1,6 +1,6 @@
 {
   "name": "dsh-x-media-archive",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "把 X（推特）账号的全部媒体按可复现、可断点、可验收的方式归档到本地：/all 游标枚举、原推命名、油猴记录回写、ffprobe 验收。",
   "license": "MIT",
   "meta": {

@@ -47,6 +47,13 @@ description: 把一个 X 账号的全部媒体（含转推原帖）按可复现�
 - **先写 `.part` 再 rename**。外置盘会短暂掉线，直接写目标名会出现「改名前文件消失」的假失败。
 - 图片取 `?name=orig`，扩展名跟 `media_url_https` 走（不要硬套 `format=jpg`，PNG 截图会被重编码）。
 - 视频取 bitrate 最高的 mp4；GIF 也存成 mp4。
+- **外链卡片图也算媒体**：帖子本身没有图/视频、只带一张 link card（典型是导流到 Patreon、
+  YouTube 的帖）时，取 `photo_image_full_size_original`（缺失再退 `thumbnail_image_original`），
+  `kind=card`，扩展名跟 `?format=` 走，命名同规则（序号从 1）。只在该帖没有推文媒体时才取，
+  避免同一帖下两份。理由：页面上的油猴脚本只认 `pbs.twimg.com/media/` 与 `<video>`，
+  这类帖的按钮永远蓝，用户会当成「你漏了」。
+- 老状态升级：旧版本枚举时没算卡片图，重跑 `plan`（必要时加 `--refresh`）会把已存记录里
+  「零媒体但其实有卡片图」的那几条就地补上，不需要删状态重来。
 - 429：按 `x-rate-limit-reset` 退避，再叠 20~60s 抖动。**401/403 要分来源**：
   `x.com` 的 401/403 = 登录态失效，立刻停；`video.twimg.com` / `pbs.twimg.com` 的 403
   = 该资源源端不可取，记失败继续下一个。
@@ -85,6 +92,7 @@ description: 把一个 X 账号的全部媒体（含转推原帖）按可复现�
 | 翻到底但数量远小于 statuses | `/all` 不含回复，X 时间线还有回溯上限 | 先报账说明差距；本人媒体用 `/media` 补齐 |
 | 外置盘「改名前文件消失」 | 直接写目标名，盘短暂掉线 | 先写 `.part`，落盘 fsync 后再 rename |
 | 图片变成 JPEG、透明丢失 | 硬写 `format=jpg` | 只加 `name=orig`，扩展名跟原 URL |
+| 只有外链卡片图的帖子，按钮永远蓝 | 卡片图不是推文媒体，油猴脚本只认 `pbs.twimg.com/media/` | 插件把 `kind=card` 一并枚举下载并写记录；页面脚本仍不认，别指望点它能下 |
 | 记录写了但页面还是蓝按钮 | 只写了 localStorage 没刷新，或 id 取错 | 刷新；确认记录 key 是推文 ID 且 `kind:"post"` |
 | 注入时窗口被抢走 | 直接激活标签页 | 先问用户；或注入到后台标签（不 activate） |
 | 枚举跑一半 429 全废 | 没读 reset、没存游标 | 每页落盘 state；429 按 reset 退避后再续 |

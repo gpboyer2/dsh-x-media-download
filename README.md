@@ -17,6 +17,9 @@
 
 本插件把这些问题按「枚举 → 报账 → 下载 → 回写记录 → 验收」五段固定下来，并给出可断点续跑的实现。
 
+媒体的范围包括：推文自带的图、视频、GIF，以及**只有外链卡片（link card）的帖子上的那张卡片原图**
+（`kind=card`）。后者页面上的油猴脚本不认，按钮会一直是蓝的，所以由插件补上并写进记录。
+
 ## 安装
 
 ```bash
@@ -111,6 +114,7 @@ python3 scripts/xma.py inject --records ~/.dsh/plugin-state/x-media-archive/reco
 | 翻到底但数量远小于 statuses | `/all` 不含回复 + 时间线回溯上限 | 先报账说明差距，别硬翻 |
 | 改名前文件消失 | 直接写目标名，盘掉线 | 先 `.part`，fsync 后 rename |
 | 图片透明丢失 | 硬写 `format=jpg` | 只加 `name=orig` |
+| 只有外链卡片图的帖按钮永远蓝 | 卡片图不是推文媒体，油猴脚本不认 | 插件把 `kind=card` 一并下并写记录 |
 | 记录写了页面还是蓝按钮 | 没刷新 / id 取错 | 刷新；确认是推文 ID 且 `kind:"post"` |
 
 完整表见 `skill/SKILL.md`。

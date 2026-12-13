@@ -388,6 +388,59 @@ def media_of(tweet: dict):
     return out
 
 
+# Link cards (a tweet that only links out, e.g. to Patreon) still show a picture on
+# the page. It is not tweet media, so the userscript never downloads it and the page
+# button stays blue forever — users read that as "you missed one". Archive it too.
+CARD_IMAGE_KEYS = (
+    "photo_image_full_size_original",
+    "thumbnail_image_original",
+    "summary_photo_image_original",
+)
+
+
+def _card_binding(card: dict, key: str):
+    for b in card.get("binding_values") or []:
+        if b.get("key") == key:
+            return b.get("value") or {}
+    return None
+
+
+def card_media_of(tweet: dict):
+    """The link-card preview image of a tweet, if it has one."""
+    card = (tweet.get("card") or {}).get("legacy") or {}
+    if not card:
+        return None
+    for key in CARD_IMAGE_KEYS:
+        value = _card_binding(card, key) or {}
+        url = (value.get("image_value") or {}).get("url")
+        if not url:
+            continue
+        # Card URLs already carry ?format=jpg&name=orig; keep them verbatim and only
+        # read the format back out for the file extension.
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        ext = (query.get("format") or ["jpg"])[0].lower()
+        if ext not in ("jpg", "jpeg", "png", "webp"):
+            ext = "jpg"
+        domain = (_card_binding(card, "domain") or {}).get("string_value") or ""
+        return {
+            "kind": "card",
+            "ext": "jpg" if ext == "jpeg" else ext,
+            "url": url,
+            "card_name": card.get("name") or "",
+            "domain": domain,
+        }
+    return None
+
+
+def media_with_card(tweet: dict):
+    """Tweet media; falls back to the link-card image only when there is none."""
+    media = media_of(tweet)
+    if media:
+        return media
+    card = card_media_of(tweet)
+    return [card] if card else []
+
+
 def parse_page(payload: dict):
     """Return (tweets, bottom_cursor, terminated) from a UserTweets/UserMedia page."""
     tweets, bottom, terminated = [], None, False
@@ -431,7 +484,7 @@ def tweet_record(result: dict):
             "tweet_id": tweet_id,
             "handle": handle,
             "name": name,
-            "media": media_of(original),
+            "media": media_with_card(original),
             "created_at": original_legacy.get("created_at"),
             "is_retweet": True,
             "outer_id": outer_id,
@@ -445,7 +498,7 @@ def tweet_record(result: dict):
             "tweet_id": tweet_id,
             "handle": handle,
             "name": name,
-            "media": media_of(tweet),
+            "media": media_with_card(tweet),
             "created_at": legacy.get("created_at"),
             "is_retweet": False,
             "outer_id": None,
@@ -498,6 +551,19 @@ def append_tweets(state_dir: str, records) -> None:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def write_tweets(state_dir: str, rows) -> None:
+    """Rewrite the whole tweets file atomically (needed when old rows get upgraded)."""
+    path = state_paths(state_dir)["tweets"]
+    os.makedirs(state_dir, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for rec in rows:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
 # --------------------------------------------------------------------------
 # plan
 # --------------------------------------------------------------------------
@@ -517,10 +583,35 @@ def resolve_user(handle: str, auth) -> dict:
     }
 
 
+def merge_page_records(by_id: dict, seen: set, records):
+    """Fold one page of records into the state; upgrade rows that gained media.
+
+    Older runs stored a record before link cards counted as media, so a re-page is the
+    only way those rows can pick the card image up. Returns (new_records, upgraded).
+    """
+    new, upgraded = [], 0
+    for rec in records:
+        if not rec:
+            continue
+        tid = rec["tweet_id"]
+        if tid in seen:
+            old = by_id.get(tid)
+            if old is not None and not old.get("media") and rec["media"]:
+                old["media"] = rec["media"]
+                upgraded += 1
+            continue
+        seen.add(tid)
+        by_id[tid] = rec
+        new.append(rec)
+    return new, upgraded
+
+
 def page_all(state_dir: str, auth, max_pages: int = 0, pace=(5, 9)) -> dict:
     """Page UserTweets by Bottom cursor until three empty pages or a repeat cursor."""
     st = load_state(state_dir)
-    seen = {r["tweet_id"] for r in read_tweets(state_dir)}
+    rows = read_tweets(state_dir)
+    by_id = {r["tweet_id"]: r for r in rows}
+    seen = set(by_id)
     pages_this_run = 0
     while True:
         if max_pages and pages_this_run >= max_pages:
@@ -542,14 +633,13 @@ def page_all(state_dir: str, auth, max_pages: int = 0, pace=(5, 9)) -> dict:
             time.sleep(wait)
             continue
         tweets, bottom, terminated = parse_page(payload)
-        new = []
-        for res in tweets:
-            rec = tweet_record(res)
-            if not rec or rec["tweet_id"] in seen:
-                continue
-            seen.add(rec["tweet_id"])
-            new.append(rec)
-        append_tweets(state_dir, new)
+        new, upgraded = merge_page_records(
+            by_id, seen, (tweet_record(res) for res in tweets))
+        if upgraded:
+            write_tweets(state_dir, list(by_id.values()))
+            log(f"upgraded {upgraded} existing record(s) with a link-card image")
+        else:
+            append_tweets(state_dir, new)
         st["pages"] += 1
         pages_this_run += 1
         st["tweets"] = len(seen)
@@ -628,6 +718,7 @@ def plan_summary(state_dir: str, dest: str, scan_dirs, free_path=None) -> dict:
     video_bytes = sum((m.get("bitrate") or 0) * (m.get("duration") or 0) / 8000
                       for _r, _i, m in missing if m["kind"] in ("video", "gif"))
     photo_bytes = sum(1.2e6 for _r, _i, m in missing if m["kind"] == "photo")
+    card_bytes = sum(2e5 for _r, _i, m in missing if m["kind"] == "card")
     free = free_gb(free_path or dest or os.path.expanduser("~"))
     return {
         "tweets": len(rows),
@@ -635,9 +726,10 @@ def plan_summary(state_dir: str, dest: str, scan_dirs, free_path=None) -> dict:
         "retweets": sum(1 for r in rows if r["is_retweet"]),
         "media": len(media),
         "kinds": kinds,
+        "cards": kinds.get("card", 0),
         "already_on_disk": len(media) - len(missing),
         "missing": len(missing),
-        "estimate_gb": round((video_bytes + photo_bytes) / 1e9, 2),
+        "estimate_gb": round((video_bytes + photo_bytes + card_bytes) / 1e9, 2),
         "free_gb": round(free, 1),
     }
 
