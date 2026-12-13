@@ -1,0 +1,148 @@
+# dsh-x-media-archive
+
+把 **X（推特）账号的全部媒体**归档到本地：按 `/all` 游标翻完整条时间线（转推落到原帖）、
+补上本人 `/media`，串行下载缺口，回写页面油猴脚本的记录表，最后用 ffprobe / sips 验收。
+
+这是把一个真实跑过的作业流程（1688 条 statuses、852 个媒体、13 个新文件、1 个源端 403）
+连同**踩过的坑**一起固化下来的插件：规范在 `skill/SKILL.md`，机械动作在 `scripts/xma.py`，
+模型通过 5 个工具驱动它。
+
+> 只读你自己的登录态，cookie 不出本机。不点页面按钮、不滚页面。
+
+## 它解决什么
+
+手工点页面下载一个账号的媒体，会遇到一串固定的坑：转推的外层按钮点了没用、置顶帖不在时间线里、
+翻到底却发现数量远小于主页显示、作者改名后判重失效、外置盘掉线导致「改名前文件消失」、
+429 一来整轮白跑、下完不写记录下次又下一遍。
+
+本插件把这些问题按「枚举 → 报账 → 下载 → 回写记录 → 验收」五段固定下来，并给出可断点续跑的实现。
+
+## 安装
+
+```bash
+dsh plugin add github:gpboyer2/dsh-x-media-archive
+```
+
+装完重启 Harness。仓库自带 `cordis.patch.yml` 与 `dsh.bundle` 声明，按 profile 插件流程组合即可。
+
+本地开发时也可以直接链接：
+
+```bash
+dsh plugin add link:$HOME/Desktop/Project/dsh-x-media-archive
+```
+
+### 运行环境
+
+| 依赖 | 用途 | 缺失时 |
+|---|---|---|
+| `python3` + `yt-dlp` | 解密 Chrome 里的 X 登录态（`auth_token` / `ct0`） | 工具会报错并提示装 `yt-dlp`，或改用 `--cookies-file` |
+| `ffprobe` / `sips` | 只在校验时用 | `x_media_verify` 不可用，其余照常 |
+| macOS + Google Chrome | 只有 `x_media_inject`（回写记录）需要 | 其余动作在 Linux 上也能跑 |
+
+插件会自动在 `python3`、`/opt/homebrew/bin/python3`、`/usr/bin/python3` 里挑一个能
+`import yt_dlp` 的解释器；也可以用配置项 `python` 或环境变量 `XMA_PYTHON` 指定。
+
+## 五个工具
+
+| 工具 | 做什么 | 会不会写文件 |
+|---|---|---|
+| `x_media_plan` | 枚举 `/all`（含转推原帖）+ 本人 `/media`，报帖数/媒体数/已在盘/缺口/体积估算/可用空间 | 只写状态目录 |
+| `x_media_download` | 串行下载缺口：`.part` 后改名、2.5~6s 间隔、每 40 个歇 30~90s、429 退避、低空间暂停 | 写目标目录 |
+| `x_media_records` | 从 `@作者_推文ID_序号.ext` 反推 `xmd_records_v1` 记录表 | 写一个 JSON |
+| `x_media_verify` | ffprobe / sips 抽查，返回坏文件清单 | 不写 |
+| `x_media_inject` | 把记录表分块写进已打开的 X 标签页（AppleScript），回读写入条数 | 改页面 localStorage |
+
+典型用法（模型侧）：
+
+```text
+x_media_plan   { handle: "https://x.com/someone/all", dest: "/Volumes/Twitter/twitter-2026121301",
+                 scan: ["/Volumes/Twitter/twitter-2026121201"] }
+x_media_download { dest: "/Volumes/Twitter/twitter-2026121301" }
+x_media_records  { dest: "/Volumes/Twitter/twitter-2026121301" }
+x_media_verify   { dest: "/Volumes/Twitter/twitter-2026121301" }
+x_media_inject   { records: "~/.dsh/plugin-state/x-media-archive/records.json",
+                   urlContains: "someone/all" }
+```
+
+命令行等价物（同一个脚本，可脱离 DSH 单独跑）：
+
+```bash
+python3 scripts/xma.py plan someone --dest /Volumes/Twitter/twitter-2026121301
+python3 scripts/xma.py download --dest /Volumes/Twitter/twitter-2026121301
+python3 scripts/xma.py records --dest /Volumes/Twitter/twitter-2026121301
+python3 scripts/xma.py verify --dest /Volumes/Twitter/twitter-2026121301
+python3 scripts/xma.py inject --records ~/.dsh/plugin-state/x-media-archive/records.json \
+        --url-contains someone/all
+```
+
+## 技能
+
+插件注册了一个运行时技能 `x-media-archive`，模型在遇到「把这个账号的媒体全下下来」时按需加载。
+正文就是整套作业规范与踩坑清单（[`skill/SKILL.md`](skill/SKILL.md)），包括：
+
+- 为什么必须翻 `/all`、为什么 `/with_replies` 不够、`media_tweets` 为什么对不上；
+- 转推怎么落到原帖（作者 + 推文 ID + 媒体），外层按钮为什么点了没用；
+- 命名与判重为什么必须按「推文ID+序号」而不是整个文件名；
+- 429 / 401 / 403 三种失败怎么区分（CDN 的 403 不是登录失效）；
+- 记录表结构、注入方式与刷新时机；
+- 磁盘余量、`.part`、状态目录为什么不能放 `/tmp`。
+
+## 踩坑清单（摘要）
+
+| 症状 | 真因 | 做法 |
+|---|---|---|
+| GraphQL 404 `Query not found` | queryId 随发版轮换 | `xma.py discover` / `XMA_QUERY_IDS` 覆盖 / DevTools 抄 |
+| 一遇 403 就整体停下 | 把 CDN 的 403 当登录失效 | 只有 `x.com` 的 401/403 才停 |
+| 下过的又下一遍 | 作者改名，文件名变了 | 判重按「推文ID+序号」 |
+| 少一条置顶帖 | 置顶不在 UserTweets 时间线 | 补 `/media` 或按 id 单取 |
+| 翻到底但数量远小于 statuses | `/all` 不含回复 + 时间线回溯上限 | 先报账说明差距，别硬翻 |
+| 改名前文件消失 | 直接写目标名，盘掉线 | 先 `.part`，fsync 后 rename |
+| 图片透明丢失 | 硬写 `format=jpg` | 只加 `name=orig` |
+| 记录写了页面还是蓝按钮 | 没刷新 / id 取错 | 刷新；确认是推文 ID 且 `kind:"post"` |
+
+完整表见 `skill/SKILL.md`。
+
+## 配置
+
+```yaml
+- insert:
+    - id: x-media-archive
+      name: dsh-x-media-archive
+      config:
+        python: ""                                            # 留空自动挑
+        stateDir: ~/.dsh/plugin-state/x-media-archive          # 游标 / 已枚举 / 失败清单
+        timeoutMs: 3600000                                     # 单次 CLI 超时
+```
+
+## 隐私与安全
+
+- 只读取本机 Chrome 里 `x.com` 的 `auth_token` / `ct0`，不落盘、不外发；所有请求都打向 `x.com`。
+- 不修改油猴脚本源码，只注入记录；不改站点以外的任何东西。
+- 状态目录之外不写文件；下载只写你指定的目标目录。
+
+## 开发
+
+```bash
+node --test test/*.test.mjs      # 纯函数 + CLI 冒烟
+python3 scripts/xma.py --help
+```
+
+结构：
+
+```
+index.js              插件入口：注册技能 + 5 个工具
+scripts/xma.py        枚举 / 下载 / 记录 / 校验 / 注入
+skill/SKILL.md        作业规范与踩坑清单（模型加载的正文）
+cordis.patch.yml      组合包补丁
+```
+
+## 已知限制
+
+- `inject` 依赖 macOS 的 AppleScript，且需要目标 X 标签页已登录。
+- GraphQL queryId 会随 X 发版轮换；表内是本次实测值，失效时按提示刷新。
+- `/all` 有回溯上限：更早的转推可能拿不到，`plan` 会把差距如实报出来。
+- 只归档媒体，不抓正文、不抓评论。
+
+## License
+
+MIT

@@ -1,0 +1,322 @@
+/**
+ * dsh-x-media-archive — 把一个 X 账号的全部媒体，按可复现、可断点、可验收的方式
+ * 落到本地盘上。
+ *
+ * 插件做两件事：
+ *
+ *   1. 注册一个运行时技能 `x-media-archive`：整套作业规范（枚举 / 下载 / 磁盘 /
+ *      记录回写 / 验收）与踩过的坑，模型按需加载，不必每次重讲。
+ *   2. 注册 5 个工具，直接驱动随包分发的 `scripts/xma.py`：
+ *        x_media_plan      枚举 + 报缺口（不下载）
+ *        x_media_download  串行下载缺口
+ *        x_media_records   从磁盘文件名反推油猴记录表
+ *        x_media_verify    ffprobe / sips 抽查
+ *        x_media_inject    把记录写进已打开的 X 标签（macOS）
+ *
+ * 设计约束（与 dsh-finish-line 一致，link 安装最稳）：
+ *   - 不 import 任何 `@deepseek-ai/*` 运行时包，只用 ctx 注入的宿主服务与
+ *     Node 内置模块；工具定义用宿主 registry 直接接受的 JSON Schema 形态。
+ *   - 状态只写 `~/.dsh/plugin-state/x-media-archive/`，绝不落 /tmp。
+ *
+ * @module dsh-x-media-archive
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+/** 插件 id，需与 cordis.patch.yml 的 id 一致。 */
+export const name = 'x-media-archive'
+
+/** 依赖的宿主服务。 */
+export const inject = ['tools', 'skills']
+
+const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
+const CLI = path.join(PLUGIN_DIR, 'scripts', 'xma.py')
+const SKILL_FILE = path.join(PLUGIN_DIR, 'skill', 'SKILL.md')
+
+/** 默认配置。 */
+export const DEFAULTS = {
+  /** Python 解释器；留空则自动挑一个能 import yt_dlp 的。 */
+  python: '',
+  /** 状态目录（游标、已枚举推文、失败清单）。 */
+  stateDir: '~/.dsh/plugin-state/x-media-archive',
+  /** 单次 CLI 调用的超时；枚举一整条时间线可能跑十几分钟。 */
+  timeoutMs: 3_600_000,
+}
+
+const PLAN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    handle: { type: 'string', required: true, description: '账号 handle、@handle 或 https://x.com/<handle>/all' },
+    dest: { type: 'string', required: true, description: '下载目标目录（外置盘请写绝对路径）' },
+    state: { type: 'string', description: '状态目录，默认 ~/.dsh/plugin-state/x-media-archive' },
+    scan: { type: 'array', items: { type: 'string' }, description: '额外视为“已下载”的目录，可多个' },
+    maxPages: { type: 'integer', description: '最多翻几页，0 = 翻到底' },
+    refresh: { type: 'boolean', description: '已翻到底后仍从最新重翻一遍' },
+  },
+}
+
+const DOWNLOAD_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    dest: { type: 'string', required: true, description: '下载目标目录' },
+    state: { type: 'string', description: '状态目录' },
+    skipIdsFile: { type: 'string', description: '已下载推文 id 清单（一行一个），这些整条跳过' },
+    minFreeGb: { type: 'number', description: '可用空间低于此值就暂停，默认 15' },
+  },
+}
+
+const RECORDS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    dest: { type: 'string', required: true, description: '要反推记录的目录' },
+    out: { type: 'string', description: '记录 JSON 落盘路径' },
+  },
+}
+
+const VERIFY_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    dest: { type: 'string', required: true, description: '要抽查的目录' },
+    sample: { type: 'integer', description: '视频/图片各抽几个，默认 8' },
+  },
+}
+
+const INJECT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    records: { type: 'string', required: true, description: 'records 子命令产出的 JSON' },
+    urlContains: { type: 'string', required: true, description: '目标标签页 URL 里的一段，如账号名' },
+    chunk: { type: 'integer', description: '每批注入多少条，默认 70' },
+  },
+}
+
+/** 展开 ~ 与相对路径。 */
+export function expandHome(input, cwd = process.cwd()) {
+  if (!input) return input
+  let out = String(input)
+  if (out === '~') return os.homedir()
+  if (out.startsWith('~/')) out = path.join(os.homedir(), out.slice(2))
+  return path.isAbsolute(out) ? out : path.resolve(cwd, out)
+}
+
+/** 从 handle / @handle / 主页 URL 里取出 handle（与 xma.py 的 parse_target 对齐）。 */
+export function parseHandle(input) {
+  const text = String(input || '').trim()
+  if (!text) throw new Error('handle is required')
+  const status = text.match(/(?:x|twitter)\.com\/([^/]+)\/status\/(\d+)/)
+  if (status) return status[1]
+  if (text.includes('x.com/') || text.includes('twitter.com/')) {
+    const tail = text.split('://').pop().split('/').slice(1).join('/')
+    return tail.split('/')[0].split('?')[0].replace(/^@/, '')
+  }
+  return text.replace(/^@/, '')
+}
+
+/** 组 `xma.py plan` 的参数。 */
+export function planArgs(args, config = DEFAULTS) {
+  const out = ['plan', parseHandle(args.handle)]
+  out.push('--state', expandHome(args.state || config.stateDir))
+  out.push('--dest', expandHome(args.dest))
+  for (const dir of args.scan || []) out.push('--scan', expandHome(dir))
+  if (args.maxPages) out.push('--max-pages', String(args.maxPages))
+  if (args.refresh) out.push('--refresh')
+  return out
+}
+
+/** 组 `xma.py download` 的参数。 */
+export function downloadArgs(args, config = DEFAULTS) {
+  const out = ['download', '--state', expandHome(args.state || config.stateDir), '--dest', expandHome(args.dest)]
+  if (args.skipIdsFile) out.push('--skip-ids', expandHome(args.skipIdsFile))
+  if (args.minFreeGb != null) out.push('--min-free-gb', String(args.minFreeGb))
+  return out
+}
+
+/** 组 `xma.py records` 的参数。 */
+export function recordsArgs(args, config = DEFAULTS) {
+  const out = ['records', '--dest', expandHome(args.dest)]
+  out.push('--out', expandHome(args.out || path.join(expandHome(config.stateDir), 'records.json')))
+  return out
+}
+
+/** 组 `xma.py verify` 的参数。 */
+export function verifyArgs(args) {
+  const out = ['verify', '--dest', expandHome(args.dest)]
+  if (args.sample) out.push('--sample', String(args.sample))
+  return out
+}
+
+/** 组 `xma.py inject` 的参数。 */
+export function injectArgs(args) {
+  const out = ['inject', '--records', expandHome(args.records), '--url-contains', args.urlContains]
+  if (args.chunk) out.push('--chunk', String(args.chunk))
+  return out
+}
+
+/**
+ * 跑一条子进程并把 stdout 作为结果返回；失败时把 stderr 尾巴抛给模型。
+ * @param {string} python
+ * @param {string[]} argv
+ * @param {{timeoutMs?: number, signal?: AbortSignal}} options
+ * @returns {Promise<string>}
+ */
+export function runCli(python, argv, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      python,
+      [CLI, ...argv],
+      {
+        cwd: PLUGIN_DIR,
+        timeout: options.timeoutMs ?? DEFAULTS.timeoutMs,
+        maxBuffer: 16 * 1024 * 1024,
+        signal: options.signal,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const tail = String(stderr || error.message || '').trim().split('\n').slice(-12).join('\n')
+          reject(new Error(`xma.py ${argv[0]} failed: ${tail}`))
+          return
+        }
+        resolve(String(stdout || '').trim())
+      },
+    )
+  })
+}
+
+/**
+ * 挑一个能 `import yt_dlp` 的解释器（读浏览器 cookie 依赖它）。
+ * 系统 python3 常常没有，Homebrew 的有；结果缓存。
+ */
+export function createPythonResolver(config = DEFAULTS) {
+  let cached = null
+  const candidates = () => [
+    config.python,
+    process.env.XMA_PYTHON,
+    'python3',
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+    '/usr/bin/python3',
+  ].filter(Boolean)
+  return async function resolvePython() {
+    if (cached) return cached
+    for (const candidate of [...new Set(candidates())]) {
+      const ok = await new Promise(resolve => {
+        execFile(candidate, ['-c', 'import yt_dlp, sys; print(sys.version_info[0])'], { timeout: 20_000 },
+          error => resolve(!error))
+      })
+      if (ok) {
+        cached = candidate
+        return candidate
+      }
+    }
+    throw new Error(
+      'no python3 with yt-dlp found: install it (python3 -m pip install -U yt-dlp) ' +
+      'or set the plugin config `python` / env XMA_PYTHON',
+    )
+  }
+}
+
+/** 读技能正文；文件缺失就是安装损坏，不静默兜底。 */
+export function readSkill() {
+  return fs.readFileSync(SKILL_FILE, 'utf8')
+}
+
+/**
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {Partial<typeof DEFAULTS>} config
+ */
+export function apply(ctx, config = {}) {
+  const settings = { ...DEFAULTS, ...config }
+  const resolvePython = createPythonResolver(settings)
+
+  ctx.skills.register({
+    name: 'x-media-archive',
+    description:
+      '把 X 账号的全部媒体（含转推原帖）枚举并下载到本地：/all 游标翻页、原推命名、' +
+      '油猴记录回写、ffprobe 验收。用于「下这个账号的全部图/视频」「补上次没下完的媒体」。',
+    whenToUse:
+      '用户给出 x.com 账号主页（尤其 /all）并要求把媒体全部下到本地，或要求补齐/核对既有下载目录时。',
+    content: readSkill(),
+    invocation: { modelInvocable: true, userInvocable: true },
+  })
+
+  const tool = (definition) => ctx.tools.register({
+    ...definition,
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value }],
+    },
+  })
+
+  const run = async (argv, exec) => {
+    const python = await resolvePython()
+    return runCli(python, argv, { timeoutMs: settings.timeoutMs, signal: exec?.signal })
+  }
+
+  tool({
+    name: 'x_media_plan',
+    description:
+      '枚举一个 X 账号的全部媒体并报缺口：先按 /all 游标翻页（含转推原帖），再补 /media ' +
+      '本人媒体；输出帖数、媒体数、已在盘数、缺口数、体积估算与可用空间。不下载任何文件。',
+    parameters: PLAN_SCHEMA,
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted?.()
+      return run(planArgs(args, settings), exec)
+    },
+  })
+
+  tool({
+    name: 'x_media_download',
+    description:
+      '把 plan 找到的缺口串行下载到目标目录：.part 落盘后改名、文件间 2.5~6s、每 40 个歇 ' +
+      '30~90s、429 按 reset 退避、空间低于阈值即暂停。可重复执行（已存在即跳过）。',
+    parameters: DOWNLOAD_SCHEMA,
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted?.()
+      return run(downloadArgs(args, settings), exec)
+    },
+  })
+
+  tool({
+    name: 'x_media_records',
+    description:
+      '按 `@作者_推文ID_序号.ext` 反推油猴记录表 xmd_records_v1（一条推文一条，多文件合并），' +
+      'savedAt 取文件 mtime。产出的 JSON 供 x_media_inject 注入。',
+    parameters: RECORDS_SCHEMA,
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted?.()
+      return run(recordsArgs(args, settings), exec)
+    },
+  })
+
+  tool({
+    name: 'x_media_verify',
+    description: '用 ffprobe / sips 抽查下载好的视频与图片，返回坏文件清单（空 = 全部可读）。',
+    parameters: VERIFY_SCHEMA,
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted?.()
+      return run(verifyArgs(args), exec)
+    },
+  })
+
+  tool({
+    name: 'x_media_inject',
+    description:
+      'macOS：把记录表分块写进已打开的 X 标签页 localStorage（xmd_records_v1），用 ' +
+      'document.title 回读写入条数自检。注入后需刷新页面，按钮才会变绿 ✓。',
+    parameters: INJECT_SCHEMA,
+    async execute(args, exec) {
+      exec?.signal?.throwIfAborted?.()
+      return run(injectArgs(args), exec)
+    },
+  })
+}

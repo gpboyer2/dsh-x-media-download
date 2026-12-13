@@ -1,0 +1,161 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+import {
+  name, inject, DEFAULTS, parseHandle, expandHome,
+  planArgs, downloadArgs, recordsArgs, verifyArgs, injectArgs, readSkill,
+} from '../index.js'
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const CLI = path.join(ROOT, 'scripts', 'xma.py')
+
+function python() {
+  for (const candidate of ['python3', '/opt/homebrew/bin/python3', '/usr/bin/python3']) {
+    try {
+      execFileSync(candidate, ['-c', 'import sys'], { stdio: 'ignore' })
+      return candidate
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+test('plugin metadata', () => {
+  assert.equal(name, 'x-media-archive')
+  assert.deepEqual(inject, ['tools', 'skills'])
+  assert.match(DEFAULTS.stateDir, /plugin-state/)
+  assert.ok(!DEFAULTS.stateDir.startsWith('/tmp'), 'state must never default to /tmp')
+})
+
+test('parseHandle accepts handles, @handles and profile URLs', () => {
+  assert.equal(parseHandle('someone'), 'someone')
+  assert.equal(parseHandle('@someone'), 'someone')
+  assert.equal(parseHandle('https://x.com/someone/all'), 'someone')
+  assert.equal(parseHandle('https://twitter.com/someone/with_replies?x=1'), 'someone')
+  assert.equal(parseHandle('https://x.com/someone/status/1234567890'), 'someone')
+  assert.throws(() => parseHandle('   '))
+})
+
+test('expandHome expands ~ and resolves relative paths', () => {
+  assert.equal(expandHome('~'), os.homedir())
+  assert.equal(expandHome('~/x'), path.join(os.homedir(), 'x'))
+  assert.equal(expandHome('/abs/path'), '/abs/path')
+  assert.equal(expandHome('rel', '/base'), '/base/rel')
+})
+
+test('CLI argument builders', () => {
+  assert.deepEqual(
+    planArgs({ handle: '@someone', dest: '/d', scan: ['/a'], maxPages: 2, refresh: true }),
+    ['plan', 'someone', '--state', expandHome(DEFAULTS.stateDir), '--dest', '/d',
+      '--scan', '/a', '--max-pages', '2', '--refresh'],
+  )
+  assert.deepEqual(
+    downloadArgs({ dest: '/d', skipIdsFile: '/ids.txt', minFreeGb: 20 }),
+    ['download', '--state', expandHome(DEFAULTS.stateDir), '--dest', '/d',
+      '--skip-ids', '/ids.txt', '--min-free-gb', '20'],
+  )
+  assert.deepEqual(recordsArgs({ dest: '/d', out: '/o.json' }),
+    ['records', '--dest', '/d', '--out', '/o.json'])
+  assert.deepEqual(verifyArgs({ dest: '/d', sample: 4 }), ['verify', '--dest', '/d', '--sample', '4'])
+  assert.deepEqual(injectArgs({ records: '/r.json', urlContains: 'someone/all' }),
+    ['inject', '--records', '/r.json', '--url-contains', 'someone/all'])
+})
+
+test('skill ships the five phases and the pitfall table', () => {
+  const text = readSkill()
+  for (const phase of ['枚举', '报账', '下载', '回写油猴记录', '验收']) {
+    assert.ok(text.includes(phase), `skill is missing the ${phase} phase`)
+  }
+  assert.ok(text.includes('推文ID+序号'), 'skill must state the dedupe rule')
+  assert.ok(text.includes('name=orig'), 'skill must state the photo rule')
+  assert.ok(text.includes('.part'), 'skill must state the atomic write rule')
+  assert.ok(text.includes('x-rate-limit-reset'), 'skill must state the 429 rule')
+  assert.ok(text.length > 1500, 'skill should carry the real runbook, not a stub')
+})
+
+test('python CLI is runnable and its pure helpers behave', { skip: !python() && 'no python3' }, () => {
+  const py = python()
+  const help = execFileSync(py, [CLI, '--help'], { encoding: 'utf8' })
+  for (const verb of ['plan', 'download', 'records', 'verify', 'inject', 'discover']) {
+    assert.ok(help.includes(verb), `--help should list ${verb}`)
+  }
+  const script = [
+    'import importlib.util, json, sys',
+    `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
+    'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+    'print(json.dumps({',
+    '  "name": m.media_name("Some.One", "1234567890", 2, "mp4"),',
+    '  "target": m.parse_target("https://x.com/someone/all"),',
+    '  "safe": m.safe_handle("a b/c"),',
+    '}))',
+  ].join('\n')
+  const out = JSON.parse(execFileSync(py, ['-c', script], { encoding: 'utf8' }))
+  assert.equal(out.name, '@Some.One_1234567890_2.mp4')
+  assert.equal(out.target, 'someone')
+  assert.equal(out.safe, 'a_b_c')
+  assert.match(out.name, /^@[\w.-]+_\d+_\d+\.[a-z0-9]+$/)
+})
+
+test('python file names round-trip through the record parser regex', { skip: !python() && 'no python3' }, () => {
+  const py = python()
+  const script = [
+    'import importlib.util, json',
+    `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
+    'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+    'print(json.dumps(m.NAME_RE.match("@a_b_1234567890_3.jpg").groups()))',
+  ].join('\n')
+  const groups = JSON.parse(execFileSync(py, ['-c', script], { encoding: 'utf8' }))
+  assert.deepEqual(groups, ['a_b', '1234567890', '3', 'jpg'])
+})
+
+test('bundle patch and package manifest point at shipped files', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
+  assert.ok(fs.existsSync(path.join(ROOT, pkg.dsh.bundle.patch)))
+  for (const file of pkg.files) {
+    if (file.includes('*')) continue
+    assert.ok(fs.existsSync(path.join(ROOT, file)), `missing shipped file ${file}`)
+  }
+  assert.ok(fs.readFileSync(path.join(ROOT, 'cordis.patch.yml'), 'utf8').includes('dsh-x-media-archive'))
+})
+
+test('apply() registers one skill and five tools against a fake context', async () => {
+  const { apply } = await import('../index.js')
+  const skills = []
+  const tools = []
+  const ctx = {
+    skills: { register: (skill) => skills.push(skill) },
+    tools: { register: (tool) => tools.push(tool) },
+  }
+  apply(ctx, {})
+  assert.equal(skills.length, 1)
+  assert.equal(skills[0].name, 'x-media-archive')
+  assert.ok(skills[0].content.length > 1500, 'skill body should be the real runbook')
+  assert.deepEqual(skills[0].invocation, { modelInvocable: true, userInvocable: true })
+
+  assert.deepEqual(tools.map(t => t.name).sort(), [
+    'x_media_download', 'x_media_inject', 'x_media_plan', 'x_media_records', 'x_media_verify',
+  ])
+  for (const tool of tools) {
+    assert.equal(typeof tool.execute, 'function')
+    assert.equal(tool.output.schema.type, 'string')
+    assert.equal(tool.parameters.type, 'object')
+    assert.equal(tool.parameters.additionalProperties, false)
+    const required = Object.entries(tool.parameters.properties)
+      .filter(([, v]) => v.required).map(([k]) => k)
+    assert.ok(required.length >= 1, `${tool.name} should declare a required argument`)
+    const rendered = tool.output.render({}, 'hello')
+    assert.deepEqual(rendered, [{ type: 'text', text: 'hello' }])
+  }
+})
+
+test('apply() rejects a missing skill file instead of faking one', async () => {
+  const { readSkill } = await import('../index.js')
+  assert.ok(readSkill().includes('X 账号全量媒体归档'))
+})

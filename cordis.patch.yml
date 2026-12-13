@@ -1,0 +1,18 @@
+# Bundle patch for dsh-x-media-archive.
+#
+# 一行插件：注册运行时技能 x-media-archive（作业规范 + 踩坑清单）与 5 个工具
+# （plan / download / records / verify / inject），工具驱动随包的 scripts/xma.py。
+#
+# 需要的运行环境：
+#   · python3 + yt-dlp（读 Chrome 的 X 登录态；插件会自动挑一个能 import yt_dlp 的解释器）
+#   · ffprobe / sips（只在 verify 时用）
+#   · inject 仅 macOS（AppleScript 驱动已打开的 X 标签页）
+#
+# 状态只写 stateDir，默认 ~/.dsh/plugin-state/x-media-archive，绝不落 /tmp。
+- insert:
+    - id: x-media-archive
+      name: dsh-x-media-archive
+      config:
+        python: ""
+        stateDir: ~/.dsh/plugin-state/x-media-archive
+        timeoutMs: 3600000

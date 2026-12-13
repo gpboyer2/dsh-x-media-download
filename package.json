@@ -1,0 +1,63 @@
+{
+  "name": "dsh-x-media-archive",
+  "version": "0.1.0",
+  "description": "把 X（推特）账号的全部媒体按可复现、可断点、可验收的方式归档到本地：/all 游标枚举、原推命名、油猴记录回写、ffprobe 验收。",
+  "license": "MIT",
+  "meta": {
+    "title": "X 全量媒体归档",
+    "description": "枚举账号 /all（含转推原帖）与本人 /media，串行下载缺口，回写油猴记录并验收；附整套作业规范与踩坑清单。"
+  },
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./skill": "./skill/SKILL.md",
+    "./icon": "./icon.svg"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gpboyer2/dsh-x-media-archive.git"
+  },
+  "homepage": "https://github.com/gpboyer2/dsh-x-media-archive#readme",
+  "bugs": {
+    "url": "https://github.com/gpboyer2/dsh-x-media-archive/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "twitter",
+    "x",
+    "media",
+    "archive",
+    "graphql"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "scripts/xma.py",
+    "skill/SKILL.md",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.0.5"
+  }
+}
