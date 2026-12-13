@@ -355,7 +355,7 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
   const dir = () => expandHome(settings.stateDir)
   const uiFile = () => path.join(dir(), 'ui.json')
   const state = {
-    phase: 'idle', url: '', dest: '', handle: '',
+    phase: 'idle', url: '', dest: '', handle: '', accountDir: '',
     startedAt: null, finishedAt: null, exitCode: null, error: '',
     lines: [], child: null, stopped: false,
   }
@@ -377,6 +377,7 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
       url: state.url,
       dest: state.dest,
       handle: state.handle,
+      stateDir: state.accountDir || dir(),
       startedAt: state.startedAt,
       finishedAt: state.finishedAt,
       exitCode: state.exitCode,
@@ -426,10 +427,12 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
   async function run(url, dest) {
     try {
       const python = await resolvePython()
+      // 每个账号一个状态子目录：游标/已枚举推文不能跨账号混在一起
+      const accountDir = state.accountDir
       const steps = [
-        ['plan', ['plan', state.handle, '--dest', dest, '--state', dir()]],
-        ['download', ['download', '--dest', dest, '--state', dir()]],
-        ['records', ['records', '--dest', dest, '--out', path.join(dir(), 'records.json')]],
+        ['plan', ['plan', state.handle, '--dest', dest, '--state', accountDir]],
+        ['download', ['download', '--dest', dest, '--state', accountDir]],
+        ['records', ['records', '--dest', dest, '--out', path.join(accountDir, 'records.json')]],
       ]
       for (const [phase, argv] of steps) {
         if (state.stopped) break
@@ -465,6 +468,7 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
       state.url = input.url
       state.dest = input.dest
       state.handle = input.handle
+      state.accountDir = path.join(dir(), input.handle)
       state.startedAt = Date.now()
       state.finishedAt = null
       state.exitCode = null
@@ -472,6 +476,7 @@ export function createTaskRunner({ settings, resolvePython, spawnImpl = spawn })
       state.stopped = false
       state.lines = []
       fs.mkdirSync(dir(), { recursive: true })
+      fs.mkdirSync(state.accountDir, { recursive: true })
       saveJson(uiFile(), { url: input.url, dest: input.dest })
       run(input.url, input.dest)
       return { started: true, handle: input.handle, dest: input.dest }
@@ -604,13 +609,14 @@ export function apply(ctx, config = {}) {
           } catch {
             python = null
           }
+          const snapshot = task.snapshot()
           return jsonResponse(buildStatusPayload({
-            stateDir: settings.stateDir,
+            stateDir: snapshot.stateDir || settings.stateDir,
             python,
             version: packageVersion(),
             tools: toolNames,
             skill: Boolean(settings.registerSkill),
-            task: task.snapshot(),
+            task: snapshot,
             form: task.form(),
           }))
         },
