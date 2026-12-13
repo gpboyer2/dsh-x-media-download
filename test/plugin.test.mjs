@@ -308,8 +308,10 @@ test('task runner walks plan → download → records and records the log', asyn
   const { EventEmitter } = await import('node:events')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-run-'))
   const calls = []
+  const argvs = []
   const fakeSpawn = (python, argv) => {
     calls.push(argv[1])
+    argvs.push(argv)
     const child = new EventEmitter()
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
@@ -333,6 +335,11 @@ test('task runner walks plan → download → records and records the log', asyn
   await new Promise(resolve => setTimeout(resolve, 80))
   const snap = runner.snapshot()
   assert.deepEqual(calls, ['plan', 'harvest', 'dedupe', 'download', 'records', 'inject'])
+  const injectArgs = argvs.find(argv => argv[1] === 'inject')
+  assert.ok(injectArgs, 'inject step must exist')
+  assert.equal(injectArgs[injectArgs.indexOf('--records') + 1], path.join(dir, 'someone', 'records.json'),
+    'inject must read the records file the records step wrote')
+  assert.ok(injectArgs.includes('--allow-missing'), 'a missing tab is not a failure')
   assert.equal(snap.phase, 'done')
   assert.equal(snap.handle, 'someone')
   assert.ok(snap.log.some(line => line.includes('running plan')))
@@ -469,8 +476,10 @@ test('a failing harvest does not block the download steps', async () => {
   const { EventEmitter } = await import('node:events')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-opt-'))
   const calls = []
+  const argvs = []
   const fakeSpawn = (python, argv) => {
     calls.push(argv[1])
+    argvs.push(argv)
     const child = new EventEmitter()
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
@@ -492,6 +501,11 @@ test('a failing harvest does not block the download steps', async () => {
   runner.start('https://x.com/someone/all', path.join(dir, 'out'))
   await new Promise(resolve => setTimeout(resolve, 120))
   assert.deepEqual(calls, ['plan', 'harvest', 'dedupe', 'download', 'records', 'inject'])
+  const injectArgs = argvs.find(argv => argv[1] === 'inject')
+  assert.ok(injectArgs, 'inject step must exist')
+  assert.equal(injectArgs[injectArgs.indexOf('--records') + 1], path.join(dir, 'someone', 'records.json'),
+    'inject must read the records file the records step wrote')
+  assert.ok(injectArgs.includes('--allow-missing'), 'a missing tab is not a failure')
   assert.equal(runner.snapshot().phase, 'done', 'harvest failure must not fail the run')
   runner.dispose()
   fs.rmSync(dir, { recursive: true, force: true })
