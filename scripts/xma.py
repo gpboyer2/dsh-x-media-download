@@ -350,41 +350,49 @@ def best_video(variants):
     return best
 
 
+def media_entry(m: dict):
+    """One X media object (photo / video / animated_gif) in our shape."""
+    kind = m.get("type")
+    info = m.get("original_info") or {}
+    if kind == "photo":
+        url = m.get("media_url_https", "")
+        ext = url.rsplit(".", 1)[-1].lower() if "." in url else "jpg"
+        if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
+            ext = "jpg"
+        return {
+            "kind": "photo",
+            "ext": ext,
+            # name=orig keeps the uploaded bytes; forcing format=jpg would
+            # re-encode PNG screenshots.
+            "url": url + "?name=orig",
+            "width": info.get("width"),
+            "height": info.get("height"),
+        }
+    if kind in ("video", "animated_gif"):
+        info_video = m.get("video_info") or {}
+        variant = best_video(info_video.get("variants"))
+        if not variant:
+            return None
+        return {
+            "kind": "video" if kind == "video" else "gif",
+            "ext": "mp4",
+            "url": variant["url"],
+            "bitrate": variant.get("bitrate"),
+            "duration": info_video.get("duration_millis"),
+            "width": info.get("width"),
+            "height": info.get("height"),
+        }
+    return None
+
+
 def media_of(tweet: dict):
     legacy = tweet.get("legacy") or {}
     entities = legacy.get("extended_entities") or legacy.get("entities") or {}
     out = []
     for m in entities.get("media", []) or []:
-        kind = m.get("type")
-        info = m.get("original_info") or {}
-        if kind == "photo":
-            url = m.get("media_url_https", "")
-            ext = url.rsplit(".", 1)[-1].lower() if "." in url else "jpg"
-            if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
-                ext = "jpg"
-            out.append({
-                "kind": "photo",
-                "ext": ext,
-                # name=orig keeps the uploaded bytes; forcing format=jpg would
-                # re-encode PNG screenshots.
-                "url": url + "?name=orig",
-                "width": info.get("width"),
-                "height": info.get("height"),
-            })
-        elif kind in ("video", "animated_gif"):
-            info_video = m.get("video_info") or {}
-            variant = best_video(info_video.get("variants"))
-            if not variant:
-                continue
-            out.append({
-                "kind": "video" if kind == "video" else "gif",
-                "ext": "mp4",
-                "url": variant["url"],
-                "bitrate": variant.get("bitrate"),
-                "duration": info_video.get("duration_millis"),
-                "width": info.get("width"),
-                "height": info.get("height"),
-            })
+        entry = media_entry(m)
+        if entry:
+            out.append(entry)
     return out
 
 
@@ -392,7 +400,8 @@ def media_of(tweet: dict):
 # the page. It is not tweet media, so the userscript never downloads it and the page
 # button stays blue forever — users read that as "you missed one". Archive it too.
 CARD_IMAGE_KEYS = (
-    "photo_image_full_size_original",
+    "photo_image_full_size_original",   # summary / summary_large_image
+    "player_image_original",            # player / promo_video_convo (video cards)
     "thumbnail_image_original",
     "summary_photo_image_original",
 )
@@ -429,6 +438,20 @@ def card_media_of(tweet: dict):
             "card_name": card.get("name") or "",
             "domain": domain,
         }
+    # Newer posts use a single `unified_card` blob whose picture (and sometimes the
+    # video itself) hides inside JSON: {"media_entities": {"3_123": {...}}}.
+    unified = (_card_binding(card, "unified_card") or {}).get("string_value")
+    if unified:
+        try:
+            payload = json.loads(unified)
+        except ValueError:
+            payload = {}
+        for media in (payload.get("media_entities") or {}).values():
+            entry = media_entry(media)
+            if entry:
+                entry["card_name"] = card.get("name") or "unified_card"
+                entry["domain"] = (_card_binding(card, "domain") or {}).get("string_value") or ""
+                return entry
     return None
 
 
