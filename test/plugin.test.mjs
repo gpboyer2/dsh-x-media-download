@@ -496,3 +496,19 @@ test('a failing harvest does not block the download steps', async () => {
   runner.dispose()
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('重启后仍能读到上次那个账号的结论', async () => {
+  const { createTaskRunner } = await import('../index.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-restart-'))
+  fs.mkdirSync(path.join(dir, 'someone'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'someone', 'result.json'), JSON.stringify({
+    files: 64, bytes: 1, skipped: 0, failed: 0, deduped: 9, records: 537, injected: 537,
+  }))
+  fs.writeFileSync(path.join(dir, 'ui.json'), JSON.stringify({ url: 'https://x.com/someone/all' }))
+  const runner = createTaskRunner({ settings: { stateDir: dir }, resolvePython: async () => 'python3', spawnImpl: () => { throw new Error('no spawn') } })
+  const snap = runner.snapshot()
+  assert.equal(snap.result?.files, 64, 'must fall back to the last account result')
+  assert.equal(snap.stateDir, path.join(dir, 'someone'))
+  runner.dispose()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
