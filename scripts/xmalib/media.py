@@ -7,6 +7,7 @@ from .errors import XmaError
 
 import hashlib
 import os
+import time
 import urllib.request
 from .const import NAME_RE, UA
 
@@ -61,7 +62,30 @@ def _find_same_content(dest: str, path: str):
     return None
 
 
-def download_one(url: str, path: str) -> int:
+TRANSIENT = ("EOF occurred", "timed out", "Connection reset", "Connection aborted",
+             "IncompleteRead", "Remote end closed", "Temporary failure")
+
+
+def _is_transient(exc: Exception) -> bool:
+    """网络抖一下（EOF、超时、连接被掐）值得重试；403/404 不值得。"""
+    text = f"{type(exc).__name__}: {exc}"
+    if "HTTP Error 403" in text or "HTTP Error 404" in text:
+        return False
+    return any(mark in text for mark in TRANSIENT)
+
+
+def download_one(url: str, path: str, retries: int = 3) -> int:
+    for attempt in range(retries + 1):
+        try:
+            return _download_once(url, path)
+        except Exception as exc:
+            if attempt >= retries or not _is_transient(exc):
+                raise
+            time.sleep(2 * (attempt + 1))
+    raise XmaError("unreachable")
+
+
+def _download_once(url: str, path: str) -> int:
     part = path + ".part"
     req = urllib.request.Request(url, headers={"user-agent": UA, "accept": "*/*",
                                                "referer": "https://x.com/"})

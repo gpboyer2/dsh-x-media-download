@@ -49,7 +49,9 @@
       }, []);
 
       var phase = (data && data.task && data.task.phase) || 'idle';
-      var running = phase === 'plan' || phase === 'download' || phase === 'records';
+      var ACTIVE = ['plan', 'harvest', 'dedupe', 'download', 'records', 'inject'];
+      var running = ACTIVE.indexOf(phase) > -1;
+      var PHASE_LABEL = { plan: '枚举中', harvest: '补齐页面帖子', dedupe: '合并重复图片', download: '下载中', records: '生成记录', inject: '写入页面记录' };
       var injectPending = Boolean(data && data.task && data.task.injectPending);
 
       useEffect(function () {
@@ -165,9 +167,13 @@
                 : 'X 页面暂无需要补写的记录'))
         ) : null,
 
-        running && progress ? h('div', { className: 'xmd-status' },
-          '已下载 ' + (progress.files || 0) + ' 个 · ' + ((progress.bytes || 0) / 1e6).toFixed(1) + 'MB' +
-          ' · 跳过 ' + (progress.skipped || 0) + ' 个已在盘') : null,
+        running ? h('div', { className: 'xmd-live' },
+          h('span', { className: 'xmd-live-dot' }),
+          h('span', null, '正在' + (PHASE_LABEL[phase] || phase) +
+            (progress ? '：已下载 ' + (progress.files || 0) + ' 个 · ' +
+              ((progress.bytes || 0) / 1e6).toFixed(1) + 'MB' +
+              ((progress.failed || 0) > 0 ? ' · 失败 ' + progress.failed + ' 个' : '') : '…'))
+        ) : null,
 
         h('div', { className: 'xmd-card' },
           h('div', { className: 'xmd-rows' },
