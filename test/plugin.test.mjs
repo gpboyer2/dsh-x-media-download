@@ -364,7 +364,8 @@ test('python folds byte-identical files and keeps a record alias', { skip: !pyth
     'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
-    'groups = m.find_content_duplicates(sys.argv[1])',
+    'from xmalib.media import find_content_duplicates',
+    'groups = find_content_duplicates(sys.argv[1])',
     'print(json.dumps([[g[0], g[1]] for g in groups]))',
   ].join('\n')
   const groups = JSON.parse(execFileSync(py, ['-c', script, dir], { encoding: 'utf8' }))
