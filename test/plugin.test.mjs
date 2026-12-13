@@ -58,10 +58,10 @@ test('CLI argument builders', () => {
   assert.deepEqual(
     downloadArgs({ dest: '/d', skipIdsFile: '/ids.txt', minFreeGb: 20 }),
     ['download', '--state', expandHome(DEFAULTS.stateDir), '--dest', '/d',
-      '--skip-ids', '/ids.txt', '--min-free-gb', '20'],
+      '--skip-ids', '/ids.txt', '--min-free-gb', '20', '--dedupe-content'],
   )
-  assert.deepEqual(recordsArgs({ dest: '/d', out: '/o.json' }),
-    ['records', '--dest', '/d', '--out', '/o.json'])
+  assert.deepEqual(recordsArgs({ dest: '/d', out: '/o.json', state: '/s' }),
+    ['records', '--dest', '/d', '--state', '/s', '--out', '/o.json'])
   assert.deepEqual(verifyArgs({ dest: '/d', sample: 4 }), ['verify', '--dest', '/d', '--sample', '4'])
   assert.deepEqual(injectArgs({ records: '/r.json', urlContains: 'someone/all' }),
     ['inject', '--records', '/r.json', '--url-contains', 'someone/all'])
@@ -90,10 +90,11 @@ test('python CLI is runnable and its pure helpers behave', { skip: !python() && 
     'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+    'from xmalib.model import media_name, parse_target, safe_handle',
     'print(json.dumps({',
-    '  "name": m.media_name("Some.One", "1234567890", 2, "mp4"),',
-    '  "target": m.parse_target("https://x.com/someone/all"),',
-    '  "safe": m.safe_handle("a b/c"),',
+    '  "name": media_name("Some.One", "1234567890", 2, "mp4"),',
+    '  "target": parse_target("https://x.com/someone/all"),',
+    '  "safe": safe_handle("a b/c"),',
     '}))',
   ].join('\n')
   const out = JSON.parse(execFileSync(py, ['-c', script], { encoding: 'utf8' }))
@@ -110,7 +111,8 @@ test('python file names round-trip through the record parser regex', { skip: !py
     'sys.path.insert(0, os.path.dirname(' + JSON.stringify(CLI) + '))',
     `spec = importlib.util.spec_from_file_location("xma", ${JSON.stringify(CLI)})`,
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
-    'print(json.dumps(m.NAME_RE.match("@a_b_1234567890_3.jpg").groups()))',
+    'from xmalib.const import NAME_RE',
+    'print(json.dumps(NAME_RE.match("@a_b_1234567890_3.jpg").groups()))',
   ].join('\n')
   const groups = JSON.parse(execFileSync(py, ['-c', script], { encoding: 'utf8' }))
   assert.deepEqual(groups, ['a_b', '1234567890', '3', 'jpg'])
@@ -394,4 +396,37 @@ test('CLI also runs on the system python 3.9 (PEP 604 needs __future__ annotatio
     'print("ok")',
   ].join('\n')
   assert.equal(execFileSync(legacy, ['-c', importScript], { encoding: 'utf8' }).trim(), 'ok')
+})
+
+test('python tweet_record handles photo, video and link-card media', { skip: !python() && 'no python3' }, () => {
+  const py = python()
+  const script = [
+    'import importlib.util, json, os, sys',
+    `sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'scripts'))})`,
+    'from xmalib.model import tweet_record',
+    'def user(sn):',
+    '    return {"legacy": {"screen_name": sn}, "core": {"name": sn.upper()}}',
+    'photo = {"rest_id": "1", "core": {"user_results": {"result": user("bob")}},',
+    '         "legacy": {"full_text": "hi", "extended_entities": {"media": [',
+    '             {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/AAA.jpg",',
+    '              "original_info": {"width": 10, "height": 20}}]}}}',
+    'video = {"rest_id": "2", "core": {"user_results": {"result": user("bob")}},',
+    '         "legacy": {"full_text": "v", "extended_entities": {"media": [',
+    '             {"type": "video", "media_url_https": "https://pbs.twimg.com/thumb.jpg",',
+    '              "video_info": {"duration_millis": 1000, "variants": [',
+    '                  {"content_type": "video/mp4", "bitrate": 100, "url": "https://video.twimg.com/a.mp4"},',
+    '                  {"content_type": "video/mp4", "bitrate": 900, "url": "https://video.twimg.com/b.mp4"}]}}]}}}',
+    'card = {"rest_id": "3", "core": {"user_results": {"result": user("bob")}},',
+    '        "legacy": {"full_text": "c"}, "card": {"legacy": {"name": "summary_large_image", "binding_values": [',
+    '            {"key": "photo_image_full_size_original", "value": {"image_value": {"url": "https://pbs.twimg.com/card_img/BBB?format=png&name=orig"}}}]}}}',
+    'out = {k: tweet_record(v)["media"] for k, v in {"photo": photo, "video": video, "card": card}.items()}',
+    'print(json.dumps(out))',
+  ].join('\n')
+  const out = JSON.parse(execFileSync(py, ['-c', script], { encoding: 'utf8' }))
+  assert.equal(out.photo[0].kind, 'photo')
+  assert.equal(out.photo[0].url, 'https://pbs.twimg.com/media/AAA.jpg?name=orig')
+  assert.equal(out.video[0].kind, 'video')
+  assert.match(out.video[0].url, /b\.mp4$/, 'must pick the highest bitrate mp4')
+  assert.equal(out.card[0].kind, 'card')
+  assert.equal(out.card[0].ext, 'png', 'card extension comes from the format param')
 })
