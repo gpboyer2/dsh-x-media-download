@@ -17,5 +17,7 @@ jobs:
       - run: node --check index.js
       - run: node scripts/build-client.mjs --check
       - run: node --test test/*.test.mjs
+      - run: python3 -m pip install --quiet ruff
+      - run: ruff check scripts/
       - run: python3 -m compileall -q scripts
       - run: python3 scripts/xma.py --help
