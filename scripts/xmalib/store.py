@@ -37,6 +37,19 @@ def free_gb(path: str) -> float:
     return st.f_bavail * st.f_frsize / 1e9
 
 
+COUNTER_KEYS = ("files", "bytes", "skipped", "failed", "deduped", "since_rest")
+
+
+def fresh_counters(previous: dict | None = None) -> dict:
+    """每一轮下载的计数器从零开始；上一轮的数字只留在 download.json 的历史里。
+
+    之前这些计数跨轮累加，设置页会把历史失败当成这次的失败，用户看不出这一轮到底成没成。
+    """
+    counters = {key: 0 for key in COUNTER_KEYS}
+    counters["previous"] = {key: (previous or {}).get(key, 0) for key in ("files", "failed", "skipped")}
+    return counters
+
+
 def state_paths(state_dir: str):
     return {
         "dir": state_dir,

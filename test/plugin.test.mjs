@@ -172,6 +172,7 @@ test('settings payload summarises the state directory', async () => {
   }))
   fs.writeFileSync(path.join(dir, 'tweets.jsonl'), '{"tweet_id":"1"}\n{"tweet_id":"2"}\n')
   fs.writeFileSync(path.join(dir, 'failures.jsonl'), '{"name":"a"}\n')
+  fs.writeFileSync(path.join(dir, 'download.json'), JSON.stringify({ failed: 1 }))
   fs.writeFileSync(path.join(dir, 'records.json'), JSON.stringify({ 1: {}, 2: {} }))
 
   const summary = summarizeState(dir)
@@ -180,7 +181,8 @@ test('settings payload summarises the state directory', async () => {
   assert.equal(summary.media, 5)
   assert.equal(summary.pages, 2)
   assert.equal(summary.done, true)
-  assert.equal(summary.failures, 1)
+  assert.equal(summary.failures, 1, 'failures comes from this run, not the history file')
+  assert.equal(summary.failuresHistory, 1)
   assert.equal(summary.records, 2)
   assert.ok(summary.updatedAt > 0)
 
@@ -435,4 +437,26 @@ test('python tweet_record handles photo, video and link-card media', { skip: !py
   assert.match(out.video[0].url, /b\.mp4$/, 'must pick the highest bitrate mp4')
   assert.equal(out.card[0].kind, 'card')
   assert.equal(out.card[0].ext, 'png', 'card extension comes from the format param')
+})
+
+test('download resets its counters every run (failed is not cumulative)', { skip: !python() && 'no python3' }, () => {
+  const py = python()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xma-reset-'))
+  const state = path.join(dir, 'state')
+  const dest = path.join(dir, 'dest')
+  fs.mkdirSync(state, { recursive: true })
+  fs.mkdirSync(dest, { recursive: true })
+  fs.writeFileSync(path.join(dest, '@a_111111111111111111_1.jpg'), 'x')
+  fs.writeFileSync(path.join(state, 'tweets.jsonl'), JSON.stringify({
+    tweet_id: '111111111111111111', handle: 'a', media: [{ kind: 'photo', ext: 'jpg', url: 'https://pbs.twimg.com/media/X.jpg' }],
+  }) + '\n')
+  fs.writeFileSync(path.join(state, 'download.json'), JSON.stringify({ files: 99, failed: 5, skipped: 7 }))
+
+  execFileSync(py, [CLI, 'download', '--dest', dest, '--state', state], { encoding: 'utf8' })
+  const after = JSON.parse(fs.readFileSync(path.join(state, 'download.json'), 'utf8'))
+  assert.equal(after.failed, 0, 'a run with no failures must report zero')
+  assert.equal(after.files, 0)
+  assert.equal(after.skipped, 1)
+  assert.deepEqual(after.previous, { files: 99, failed: 5, skipped: 7 }, 'previous run is kept as history only')
+  fs.rmSync(dir, { recursive: true, force: true })
 })

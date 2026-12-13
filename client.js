@@ -266,7 +266,7 @@
             h(Row, { k: '已枚举' },
               (summary.tweets != null ? summary.tweets + ' 帖 · ' : '') +
               (summary.media != null ? summary.media + ' 个媒体' : '—')),
-            h(Row, { k: '记录 / 失败' },
+            h(Row, { k: '记录 / 本次失败' },
               (summary.records != null ? summary.records + ' 条记录' : '—') + ' · ' +
               (summary.failures != null ? summary.failures + ' 个失败' : '—')),
             h(Row, { k: '更新时间' }, formatTime(summary.updatedAt))

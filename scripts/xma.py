@@ -32,7 +32,8 @@ from xmalib.const import UA, NAME_RE
 from xmalib.errors import XmaError, RateLimited
 from xmalib.model import (parse_target, media_name, parse_page, tweet_record)
 from xmalib.store import (load_json, save_json, free_gb, state_paths, load_state, read_tweets,
-                          append_tweets, existing_pairs, load_dedupe, save_dedupe, log)
+                          append_tweets, existing_pairs, load_dedupe, save_dedupe, log,
+                          fresh_counters)
 from xmalib.net import (gql, resolve_auth, _cookies_from_browser)
 from xmalib.media import find_content_duplicates, _find_same_content, download_one
 
@@ -376,8 +377,9 @@ def cmd_download(args) -> int:
                 continue
             seen.add(key)
             jobs.append((rec, idx, m))
-    state = load_json(os.path.join(args.state, "download.json"),
-                      {"files": 0, "bytes": 0, "skipped": 0, "failed": 0})
+    previous = load_json(os.path.join(args.state, "download.json"), {}) or {}
+    state = fresh_counters(previous)
+    save_json(os.path.join(args.state, "download.json"), state)
     on_disk = existing_pairs(args.dest)
     log(f"jobs={len(jobs)} skip_ids={len(skip_ids)} on_disk={len(on_disk)} free={free_gb(args.dest):.1f}GB")
     since_rest = state.get("since_rest", 0)
@@ -451,6 +453,8 @@ def cmd_download(args) -> int:
                 "paused; free space or move the target, then rerun"
             )
         time.sleep(random.uniform(2.5, 6))
+    # 跳过路径不会逐条落盘，收尾统一写一次，否则 skipped 永远停在 0
+    save_json(os.path.join(args.state, "download.json"), state)
     print(json.dumps(state, ensure_ascii=False, indent=2))
     return 0
 
