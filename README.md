@@ -196,4 +196,4 @@ skill/SKILL.md           作业规范与踩坑清单（模型加载的正文）
 
 ## License
 
-MIT
+MITNC-1.0（MIT + NO CLAUDE）—— 见 [LICENSE](LICENSE)。

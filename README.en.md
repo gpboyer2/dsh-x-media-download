@@ -82,4 +82,4 @@ Five fixed phases (enumerate → report → download → write records → verif
 
 ## License
 
-MIT
+MITNC-1.0 (MIT + NO CLAUDE) — see [LICENSE](LICENSE).
